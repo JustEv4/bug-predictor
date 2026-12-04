@@ -1,0 +1,10 @@
+{
+  "name": "bugpredictor",
+  "private": true,
+  "packageManager": "pnpm@11.25.0",
+  "scripts": {
+    "dev": "pnpm --filter @bugpredictor/frontend dev",
+    "build": "pnpm --filter @bugpredictor/frontend build",
+    "typecheck": "pnpm --filter @bugpredictor/frontend typecheck"
+  }
+}

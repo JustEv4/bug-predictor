@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+import json
+import shutil
+import sqlite3
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Iterator
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def connect(database_path: str | Path) -> sqlite3.Connection:
+    path = Path(database_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path, timeout=30, isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute("PRAGMA journal_mode = WAL")
+    connection.execute("PRAGMA busy_timeout = 30000")
+    return connection
+
+
+@contextmanager
+def _connection(database_path: str | Path) -> Iterator[sqlite3.Connection]:
+    db = connect(database_path)
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def initialize_database(database_path: str | Path) -> None:
+    with _connection(database_path) as db:
+        db.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS analyses (
+                id TEXT PRIMARY KEY,
+                status TEXT NOT NULL CHECK(status IN
+                    ('queued','processing','succeeded','failed','cancelled')),
+                input_type TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                finished_at TEXT,
+                file_count INTEGER NOT NULL,
+                processed_count INTEGER NOT NULL DEFAULT 0,
+                error_code TEXT,
+                error_message TEXT,
+                results_json TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_analyses_created
+                ON analyses(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_analyses_status
+                ON analyses(status, created_at);
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT OR IGNORE INTO app_settings(key,value,updated_at)
+                VALUES('history_retention_days','30',CURRENT_TIMESTAMP);
+            """
+        )
+
+
+def create_analysis(database_path: str | Path, analysis_id: str, input_type: str, file_count: int) -> None:
+    now = utc_now()
+    with _connection(database_path) as db:
+        db.execute(
+            """INSERT INTO analyses
+               (id,status,input_type,created_at,updated_at,file_count)
+               VALUES(?,?,?,?,?,?)""",
+            (analysis_id, "queued", input_type, now, now, file_count),
+        )
+
+
+def get_analysis(database_path: str | Path, analysis_id: str) -> dict[str, Any] | None:
+    with _connection(database_path) as db:
+        row = db.execute("SELECT * FROM analyses WHERE id=?", (analysis_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def list_analyses(database_path: str | Path, limit: int, offset: int) -> tuple[list[dict], int]:
+    with _connection(database_path) as db:
+        total = db.execute("SELECT COUNT(*) FROM analyses").fetchone()[0]
+        rows = db.execute(
+            """SELECT id,status,input_type,created_at,updated_at,finished_at,
+                      file_count,processed_count,error_code,error_message,results_json
+               FROM analyses ORDER BY created_at DESC LIMIT ? OFFSET ?""",
+            (limit, offset),
+        ).fetchall()
+        return [dict(row) for row in rows], int(total)
+
+
+def claim_next_analysis(database_path: str | Path) -> str | None:
+    db = connect(database_path)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT id FROM analyses WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+        if not row:
+            db.execute("COMMIT")
+            return None
+        now = utc_now()
+        db.execute(
+            "UPDATE analyses SET status='processing',updated_at=? WHERE id=? AND status='queued'",
+            (now, row["id"]),
+        )
+        db.execute("COMMIT")
+        return row["id"]
+    except Exception:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+    finally:
+        db.close()
+
+
+def update_progress(database_path: str | Path, analysis_id: str, processed: int) -> None:
+    with _connection(database_path) as db:
+        db.execute(
+            "UPDATE analyses SET processed_count=?,updated_at=? WHERE id=? AND status='processing'",
+            (processed, utc_now(), analysis_id),
+        )
+
+
+def finish_analysis(database_path: str | Path, analysis_id: str, results: list[dict]) -> None:
+    now = utc_now()
+    with _connection(database_path) as db:
+        db.execute(
+            """UPDATE analyses SET status='succeeded',processed_count=file_count,
+               updated_at=?,finished_at=?,results_json=?,error_code=NULL,error_message=NULL
+               WHERE id=? AND status='processing'""",
+            (now, now, json.dumps(results, ensure_ascii=False), analysis_id),
+        )
+
+
+def fail_analysis(database_path: str | Path, analysis_id: str, error_code: str, error_message: str) -> None:
+    now = utc_now()
+    with _connection(database_path) as db:
+        db.execute(
+            """UPDATE analyses SET status='failed',updated_at=?,finished_at=?,
+               error_code=?,error_message=? WHERE id=? AND status IN ('queued','processing')""",
+            (now, now, error_code, error_message[:500], analysis_id),
+        )
+
+
+def delete_analysis(database_path: str | Path, analysis_id: str) -> bool:
+    with _connection(database_path) as db:
+        cursor = db.execute("DELETE FROM analyses WHERE id=? AND status NOT IN ('processing')", (analysis_id,))
+        return cursor.rowcount > 0
+
+
+def get_setting(database_path: str | Path, key: str, default: str) -> str:
+    with _connection(database_path) as db:
+        row = db.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
+        return str(row["value"]) if row else default
+
+
+def set_setting(database_path: str | Path, key: str, value: str) -> None:
+    with _connection(database_path) as db:
+        db.execute(
+            """INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?)
+               ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at""",
+            (key, value, utc_now()),
+        )
+
+
+def cleanup_expired_analyses(
+    database_path: str | Path,
+    jobs_dir: str | Path,
+    now: datetime | None = None,
+) -> int:
+    """Delete terminal history after the configured TTL and remove stale orphan jobs."""
+    now = now or datetime.now(UTC)
+    with _connection(database_path) as db:
+        raw_days = db.execute("SELECT value FROM app_settings WHERE key='history_retention_days'").fetchone()
+        try:
+            retention_days = int(raw_days["value"]) if raw_days else 30
+        except (TypeError, ValueError):
+            retention_days = 30
+        retention_days = min(max(retention_days, 1), 365)
+        cutoff = (now - timedelta(days=retention_days)).isoformat(timespec="seconds")
+        rows = db.execute(
+            "SELECT id FROM analyses WHERE status IN ('succeeded','failed','cancelled') "
+            "AND finished_at IS NOT NULL AND finished_at < ?",
+            (cutoff,),
+        ).fetchall()
+        expired_ids = [row["id"] for row in rows]
+        if expired_ids:
+            db.executemany("DELETE FROM analyses WHERE id=?", [(analysis_id,) for analysis_id in expired_ids])
+        known_ids = {row[0] for row in db.execute("SELECT id FROM analyses").fetchall()}
+
+    root = Path(jobs_dir)
+    if root.is_dir():
+        cutoff_epoch = (now - timedelta(days=retention_days)).timestamp()
+        for child in root.iterdir():
+            try:
+                if child.is_dir() and child.name not in known_ids and child.stat().st_mtime < cutoff_epoch:
+                    shutil.rmtree(child, ignore_errors=True)
+            except OSError:
+                continue
+        for analysis_id in expired_ids:
+            shutil.rmtree(root / analysis_id, ignore_errors=True)
+    return len(expired_ids)
+
+
+def recover_stale_analyses(
+    database_path: str | Path,
+    stale_after: timedelta = timedelta(minutes=10),
+    now: datetime | None = None,
+) -> int:
+    """Requeue jobs left in processing after a worker stopped unexpectedly."""
+    now = now or datetime.now(UTC)
+    cutoff = (now - stale_after).isoformat(timespec="seconds")
+    with _connection(database_path) as db:
+        cursor = db.execute(
+            """UPDATE analyses SET status='queued',updated_at=?,error_code=NULL,error_message=NULL
+               WHERE status='processing' AND updated_at < ?""",
+            (now.isoformat(timespec="seconds"), cutoff),
+        )
+        return cursor.rowcount

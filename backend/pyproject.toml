@@ -1,0 +1,24 @@
+[project]
+name = "bugpredictor-backend"
+version = "0.1.0"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+  "Flask==3.1.1",
+  "joblib==1.4.2",
+  "requests==2.32.3",
+  "scikit-learn==1.6.1",
+]
+
+[project.optional-dependencies]
+test = ["pytest==8.3.5", "ruff==0.11.2"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]

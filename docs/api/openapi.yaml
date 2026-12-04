@@ -1,0 +1,314 @@
+openapi: 3.1.0
+info:
+  title: BugPredictor API
+  version: 0.1.0
+  description: >-
+    API locale d’analyse de sources Python. Le contenu est traité comme texte et n’est jamais exécuté.
+    Les scores sont des associations historiques fichier-level non calibrées, pas des probabilités fiables.
+    Les réponses JSON incluent un request_id généré côté serveur et l’en-tête X-Request-ID.
+servers:
+  - url: http://127.0.0.1:5000
+paths:
+  /health:
+    get:
+      summary: Vérifier la disponibilité de l’API
+      responses:
+        '200':
+          description: Service disponible
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+                  status: { type: string, const: ok }
+                  service: { type: string }
+                required: [request_id, status, service]
+  /api/v1/model:
+    get:
+      summary: État et version du modèle local
+      responses:
+        '200':
+          description: Modèle vérifié et disponible
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+                  available: { type: boolean, const: true }
+                  model_name: { type: string }
+                  model_version: { type: string }
+                  score_semantics: { type: string }
+                  selected_threshold: { type: [number, 'null'] }
+                required: [available]
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/evaluation:
+    get:
+      summary: Lire l’évaluation expérimentale et les réserves de validation
+      responses:
+        '200':
+          description: Mesures provisoires du modèle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Evaluation'
+  /api/v1/analyses:
+    post:
+      summary: Soumettre une analyse asynchrone
+      description: >-
+        Multipart `file`/`files` pour .py ou ZIP, ou JSON avec `source`+`filename` ou `github_url`.
+        Réponse 202; le code source n’est jamais retourné dans l’historique.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file: { type: string, format: binary, description: Un fichier .py ou une archive .zip }
+                files: { type: array, maxItems: 500, items: { type: string, format: binary } }
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  properties:
+                    filename: { type: string, maxLength: 240, pattern: '\\.py$' }
+                    source: { type: string, maxLength: 2000000 }
+                  required: [source]
+                - type: object
+                  properties:
+                    github_url: { type: string, format: uri, maxLength: 2048, pattern: '^https://' }
+                  required: [github_url]
+      responses:
+        '202':
+          description: Analyse acceptée et placée en file
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+                  analysis_id: { type: string, format: uuid }
+                  status: { type: string, const: queued }
+                  file_count: { type: integer, minimum: 1, maximum: 500 }
+                  message: { type: string }
+                required: [analysis_id, status, file_count]
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '502': { $ref: '#/components/responses/UpstreamUnavailable' }
+    get:
+      summary: Consulter l’historique paginé
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - in: query
+          name: offset
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Métadonnées d’analyses, sans code source
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+                  items: { type: array, items: { $ref: '#/components/schemas/Analysis' } }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+                required: [items, total, limit, offset]
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /api/v1/analyses/{analysis_id}:
+    parameters:
+      - $ref: '#/components/parameters/AnalysisId'
+    get:
+      summary: Obtenir l’état ou les résultats terminés
+      responses:
+        '200':
+          description: État, erreurs publiques ou résultats terminés
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Analysis'
+                  - type: object
+                    properties:
+                      request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+                      results: { type: array, items: { $ref: '#/components/schemas/FileResult' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      summary: Supprimer une analyse de l’historique
+      responses:
+        '200':
+          description: Analyse supprimée
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+                  deleted: { type: boolean, const: true }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Analyse en cours, suppression refusée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  /api/v1/analyses/{analysis_id}/results:
+    parameters:
+      - $ref: '#/components/parameters/AnalysisId'
+    get:
+      summary: Lire les résultats par fichier
+      responses:
+        '200':
+          description: Analyse terminée
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+                  analysis_id: { type: string, format: uuid }
+                  status: { type: string, const: succeeded }
+                  results: { type: array, items: { $ref: '#/components/schemas/FileResult' } }
+        '202':
+          description: Analyse en file ou en traitement
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/v1/settings:
+    get:
+      summary: Lire les paramètres non sensibles et limites d’import
+      responses:
+        '200':
+          description: Paramètres et limites effectives
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+    patch:
+      summary: Modifier la durée de conservation de l’historique
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                history_retention_days: { type: integer, minimum: 1, maximum: 365 }
+              required: [history_retention_days]
+      responses:
+        '200':
+          description: Paramètre enregistré
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+                  history_retention_days: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+components:
+  parameters:
+    AnalysisId:
+      in: path
+      name: analysis_id
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    ErrorEnvelope:
+      type: object
+      properties:
+        request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+          required: [code, message]
+      required: [request_id, error]
+    Analysis:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [queued, processing, succeeded, failed, cancelled] }
+        input_type: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        finished_at: { type: [string, 'null'], format: date-time }
+        file_count: { type: integer }
+        processed_count: { type: integer }
+        error_code: { type: [string, 'null'] }
+        error_message: { type: [string, 'null'] }
+      required: [id, status, input_type, created_at, updated_at, file_count, processed_count]
+    FileResult:
+      type: object
+      properties:
+        file_id: { type: string, description: Chemin relatif du fichier Python }
+        risk_score: { type: number, description: Score continu non calibré d’association historique }
+        score_kind: { type: string }
+        risk_class: { type: [string, 'null'] }
+        threshold: { type: [number, 'null'] }
+        warning: { type: string }
+      required: [file_id, risk_score, score_kind, risk_class, threshold, warning]
+    Evaluation:
+      type: object
+      properties:
+        request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        status: { type: string }
+        model: { type: string }
+        model_version: { type: string }
+        metrics: { type: object, additionalProperties: { type: object, properties: { value: { type: number }, source: { type: string } } } }
+        known_confusion_counts: { type: object, additionalProperties: { type: integer } }
+        review_conflict: { type: object }
+        interpretation: { type: string }
+      required: [status, model, model_version, metrics, known_confusion_counts, review_conflict, interpretation]
+    Settings:
+      type: object
+      properties:
+        request_id: { type: string, pattern: '^[0-9a-f]{32}$' }
+        history_retention_days: { type: integer, minimum: 1, maximum: 365 }
+        limits:
+          type: object
+          properties:
+            source_bytes: { type: integer }
+            archive_bytes: { type: integer }
+            python_files: { type: integer }
+            zip_entries: { type: integer }
+            expanded_bytes: { type: integer }
+          required: [source_bytes, archive_bytes, python_files, zip_entries, expanded_bytes]
+      required: [history_retention_days, limits]
+  responses:
+    BadRequest:
+      description: Requête ou contenu invalide
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    PayloadTooLarge:
+      description: Limite d’octets dépassée
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    ServiceUnavailable:
+      description: Modèle absent ou empreinte invalide
+      content:
+        application/json:
+          schema: { type: object, properties: { available: { type: boolean, const: false }, reason: { type: string } } }
+    UpstreamUnavailable:
+      description: Archive GitHub publique indisponible
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    NotFound:
+      description: Analyse introuvable
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Conflict:
+      description: Analyse non terminée ou en échec
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
