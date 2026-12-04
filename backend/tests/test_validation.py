@@ -81,8 +81,12 @@ class ValidationTests(unittest.TestCase):
         )
         for path in unsafe_paths:
             with self.subTest(path=repr(path)):
-                self.assert_input_error("UNSAFE_SOURCE_PATH", validation.decode_python_source, path, b"pass\n", self.limits)
-        self.assert_input_error("UNSUPPORTED_FILE", validation.decode_python_source, "not-python.txt", b"pass\n", self.limits)
+                self.assert_input_error(
+                    "UNSAFE_SOURCE_PATH", validation.decode_python_source, path, b"pass\n", self.limits
+                )
+        self.assert_input_error(
+            "UNSUPPORTED_FILE", validation.decode_python_source, "not-python.txt", b"pass\n", self.limits
+        )
 
     def test_uploaded_python_files_keep_safe_relative_paths_and_reject_collisions(self) -> None:
         files = [("src/a.py", b"pass\n"), ("src/b.PY", b"pass\n")]
@@ -112,9 +116,7 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(error.status, 413)
 
     def test_valid_zip_reads_python_files_only_without_extraction(self) -> None:
-        archive = self.zip_bytes(
-            [("project/pkg/main.py", b"print('safe text')\n"), ("README.md", b"not python")]
-        )
+        archive = self.zip_bytes([("project/pkg/main.py", b"print('safe text')\n"), ("README.md", b"not python")])
         with tempfile.TemporaryDirectory() as directory:
             before = set(__import__("os").listdir(directory))
             sources = validation.parse_zip_archive(archive)
@@ -140,7 +142,9 @@ class ValidationTests(unittest.TestCase):
     def test_zip_traversal_windows_and_noncanonical_paths_are_rejected(self) -> None:
         for path in ("../escape.py", "/absolute.py", "C:/drive.py", "folder\\escape.py", "a//b.py", "./dot.py"):
             with self.subTest(path=path):
-                self.assert_input_error("UNSAFE_SOURCE_PATH", validation.parse_zip_archive, self.zip_bytes([(path, b"pass\n")]))
+                self.assert_input_error(
+                    "UNSAFE_SOURCE_PATH", validation.parse_zip_archive, self.zip_bytes([(path, b"pass\n")])
+                )
 
     def test_zip_symlinks_and_special_files_are_rejected(self) -> None:
         self.assert_input_error(
@@ -160,10 +164,16 @@ class ValidationTests(unittest.TestCase):
 
     def test_zip_limits_cover_archive_entries_sources_and_expanded_total(self) -> None:
         archive = self.zip_bytes([("one.py", b"pass\n"), ("notes.txt", b"x")])
-        self.assert_input_error("ARCHIVE_TOO_LARGE", validation.parse_zip_archive, archive, ImportLimits(max_archive_bytes=1))
-        self.assert_input_error("TOO_MANY_ARCHIVE_ENTRIES", validation.parse_zip_archive, archive, ImportLimits(max_zip_entries=1))
+        self.assert_input_error(
+            "ARCHIVE_TOO_LARGE", validation.parse_zip_archive, archive, ImportLimits(max_archive_bytes=1)
+        )
+        self.assert_input_error(
+            "TOO_MANY_ARCHIVE_ENTRIES", validation.parse_zip_archive, archive, ImportLimits(max_zip_entries=1)
+        )
         two_python = self.zip_bytes([("one.py", b"pass\n"), ("two.py", b"pass\n")])
-        self.assert_input_error("TOO_MANY_FILES", validation.parse_zip_archive, two_python, ImportLimits(max_python_files=1))
+        self.assert_input_error(
+            "TOO_MANY_FILES", validation.parse_zip_archive, two_python, ImportLimits(max_python_files=1)
+        )
         self.assert_input_error(
             "ZIP_EXPANDED_TOO_LARGE",
             validation.parse_zip_archive,
@@ -198,7 +208,9 @@ class ValidationTests(unittest.TestCase):
 
     def test_github_repository_url_accepts_only_canonical_public_repo_shape(self) -> None:
         self.assertEqual(validation.validate_github_repository_url("https://github.com/owner/repo"), ("owner", "repo"))
-        self.assertEqual(validation.validate_github_repository_url("https://github.com/owner/repo.git/"), ("owner", "repo"))
+        self.assertEqual(
+            validation.validate_github_repository_url("https://github.com/owner/repo.git/"), ("owner", "repo")
+        )
         invalid = (
             "http://github.com/owner/repo",
             "https://127.0.0.1/owner/repo",
@@ -225,7 +237,13 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(validation._resolve_public_addresses("github.com"), ["93.184.216.34"])
         for address in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "::1"):
             family = socket.AF_INET6 if ":" in address else socket.AF_INET
-            rec = (family, socket.SOCK_STREAM, 6, "", (address, 443, 0, 0) if family == socket.AF_INET6 else (address, 443))
+            rec = (
+                family,
+                socket.SOCK_STREAM,
+                6,
+                "",
+                (address, 443, 0, 0) if family == socket.AF_INET6 else (address, 443),
+            )
             with self.subTest(address=address), patch.object(socket, "getaddrinfo", return_value=[rec]):
                 self.assert_input_error("GITHUB_URL_FORBIDDEN", validation._resolve_public_addresses, "github.com")
         with patch.object(socket, "getaddrinfo", return_value=[record("93.184.216.34"), record("127.0.0.1")]):
@@ -241,6 +259,7 @@ class ValidationTests(unittest.TestCase):
 
         class FakeContext:
             verify_mode = ssl.CERT_REQUIRED
+            check_hostname = True
 
             def wrap_socket(self, raw, server_hostname):
                 self.server_hostname = server_hostname
@@ -250,8 +269,9 @@ class ValidationTests(unittest.TestCase):
         raw = FakeSocket()
         wrapped = FakeSocket()
         context = FakeContext()
-        with patch.object(socket, "create_connection", return_value=raw) as create, patch.object(
-            validation.ssl, "create_default_context", return_value=context
+        with (
+            patch.object(socket, "create_connection", return_value=raw) as create,
+            patch.object(validation.ssl, "create_default_context", return_value=context),
         ):
             connection = validation._PinnedHTTPSConnection("api.github.com", "93.184.216.34")
             connection.connect()
@@ -296,8 +316,9 @@ class ValidationTests(unittest.TestCase):
                 pass
 
         calls = []
-        with patch.object(validation, "_resolve_public_addresses", return_value=["93.184.216.34"]), patch.object(
-            validation, "_PinnedHTTPSConnection", FakeConnection
+        with (
+            patch.object(validation, "_resolve_public_addresses", return_value=["93.184.216.34"]),
+            patch.object(validation, "_PinnedHTTPSConnection", FakeConnection),
         ):
             status, _headers, body = validation._safe_https_get(
                 "https://api.github.com/repos/example/demo", {"api.github.com"}, 10
@@ -315,7 +336,9 @@ class ValidationTests(unittest.TestCase):
             "https://api.github.com/line\nbreak",
         ):
             with self.subTest(url=repr(url)):
-                self.assert_input_error("GITHUB_URL_FORBIDDEN", validation._validate_https_target, url, {"api.github.com"})
+                self.assert_input_error(
+                    "GITHUB_URL_FORBIDDEN", validation._validate_https_target, url, {"api.github.com"}
+                )
 
         with patch.object(
             validation,
@@ -372,8 +395,9 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(error.status, 404)
         deep_json = b"[" * 2_000 + b"0" + b"]" * 2_000
         for metadata in (b"invalid json", b"{}", b'{"default_branch":"../main"}', deep_json):
-            with self.subTest(metadata=metadata), patch.object(
-                validation, "_get_following_redirects", return_value=(200, {}, metadata)
+            with (
+                self.subTest(metadata=metadata),
+                patch.object(validation, "_get_following_redirects", return_value=(200, {}, metadata)),
             ):
                 self.assert_input_error(
                     "GITHUB_INVALID_RESPONSE",
@@ -407,8 +431,9 @@ class ValidationTests(unittest.TestCase):
             def close(self):
                 pass
 
-        with patch.object(validation, "_resolve_public_addresses", return_value=["93.184.216.34"]), patch.object(
-            validation, "_PinnedHTTPSConnection", FakeConnection
+        with (
+            patch.object(validation, "_resolve_public_addresses", return_value=["93.184.216.34"]),
+            patch.object(validation, "_PinnedHTTPSConnection", FakeConnection),
         ):
             self.assert_input_error(
                 "ARCHIVE_TOO_LARGE",

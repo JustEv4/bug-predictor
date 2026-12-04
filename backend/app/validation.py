@@ -36,6 +36,9 @@ class ImportLimits:
                 raise ValueError(f"{name} must be a positive integer")
 
 
+DEFAULT_IMPORT_LIMITS = ImportLimits()
+
+
 @dataclass(frozen=True)
 class SourceFile:
     """A relative source path and UTF-8 text; content is never executed."""
@@ -72,7 +75,7 @@ def _validate_relative_python_path(name: str, limits: ImportLimits) -> str:
     return normalized
 
 
-def decode_python_source(name: str, raw: bytes, limits: ImportLimits = ImportLimits()) -> SourceFile:
+def decode_python_source(name: str, raw: bytes, limits: ImportLimits = DEFAULT_IMPORT_LIMITS) -> SourceFile:
     """Validate size/encoding and return Python source as text, without importing it."""
     safe_path = _validate_relative_python_path(name, limits)
     if not isinstance(raw, bytes):
@@ -89,7 +92,7 @@ def decode_python_source(name: str, raw: bytes, limits: ImportLimits = ImportLim
 
 
 def parse_python_uploads(
-    files: Iterable[tuple[str, bytes]], limits: ImportLimits = ImportLimits()
+    files: Iterable[tuple[str, bytes]], limits: ImportLimits = DEFAULT_IMPORT_LIMITS
 ) -> list[SourceFile]:
     """Validate individually uploaded `.py` files while preserving safe relative paths."""
     sources: list[SourceFile] = []
@@ -120,7 +123,7 @@ def _safe_archive_path(name: str, limits: ImportLimits) -> str:
     return _validate_relative_python_path(name, limits)
 
 
-def parse_zip_archive(raw: bytes, limits: ImportLimits = ImportLimits()) -> list[SourceFile]:
+def parse_zip_archive(raw: bytes, limits: ImportLimits = DEFAULT_IMPORT_LIMITS) -> list[SourceFile]:
     """Read Python files from a ZIP in memory; never extract members to the filesystem."""
     if not isinstance(raw, bytes):
         raise InputError("INVALID_ZIP", "L’archive doit être fournie sous forme binaire.")
@@ -359,7 +362,7 @@ def _get_following_redirects(
     raise InputError("GITHUB_REDIRECT_LIMIT", "La limite de redirections GitHub est dépassée.", 502)
 
 
-def download_github_snapshot(url: str, limits: ImportLimits = ImportLimits()) -> bytes:
+def download_github_snapshot(url: str, limits: ImportLimits = DEFAULT_IMPORT_LIMITS) -> bytes:
     """Fetch only a public GitHub repository snapshot over pinned, bounded HTTPS."""
     owner, repo = validate_github_repository_url(url)
     api_hosts = {"api.github.com"}
@@ -394,6 +397,6 @@ def download_github_snapshot(url: str, limits: ImportLimits = ImportLimits()) ->
     return archive
 
 
-def import_github_repository(url: str, limits: ImportLimits = ImportLimits()) -> list[SourceFile]:
+def import_github_repository(url: str, limits: ImportLimits = DEFAULT_IMPORT_LIMITS) -> list[SourceFile]:
     """Fetch and validate a public repository snapshot; returned code remains inert text."""
     return parse_zip_archive(download_github_snapshot(url, limits), limits)
