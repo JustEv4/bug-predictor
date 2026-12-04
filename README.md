@@ -8,12 +8,13 @@ feature-branch pushes. It is deliberately tree-aware because the application wor
 integrated in separate BUG-30/31/32/33 branches:
 
 - when a backend is present, the workflow requires backend tests whenever backend application
-  sources are present, runs `pytest`, runs Ruff using the repository configuration when one is
-  present (otherwise Ruff's default rules), and runs an explicit `test_validation.py` import and
-  security test step when that file exists;
+  sources are present, fails an empty or source-only backend tree, runs `pytest`, runs Ruff using
+  the repository configuration when one is present (otherwise Ruff's default rules), and runs an
+  explicit `test_validation.py` import and security test step when that file exists;
 - when a frontend is present, a committed lockfile is required, then the configured typecheck,
-  frontend test script, and production build are run; missing frontend unit tests are reported as
-  **not applicable**, not silently treated as passing;
+  frontend test script, and production build are run; `typecheck` and `build` scripts are required,
+  while missing frontend unit tests are reported as **not applicable**, not silently treated as
+  passing;
 - historical Python directories are syntax-checked with `compileall` whenever they exist, and
   controls for components not in a given branch are printed as **not applicable**.
 

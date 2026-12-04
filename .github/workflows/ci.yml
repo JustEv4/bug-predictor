@@ -55,12 +55,12 @@ jobs:
 
           mapfile -t sources < <(find backend/app backend/src -type f -name '*.py' -print 2>/dev/null || true)
           mapfile -t tests < <(find backend/tests -type f -name 'test_*.py' -print 2>/dev/null || true)
-          if (( ${#sources[@]} > 0 && ${#tests[@]} == 0 )); then
-            echo 'Backend sources exist but backend/tests has no test_*.py files.' >&2
+          if (( ${#sources[@]} == 0 )); then
+            echo 'Backend is partially configured: no Python sources found under backend/app or backend/src.' >&2
             exit 1
           fi
-          if [[ -d backend/tests && ${#tests[@]} == 0 ]]; then
-            echo 'backend/tests exists but contains no test_*.py files.' >&2
+          if (( ${#tests[@]} == 0 )); then
+            echo 'Backend sources exist but backend/tests has no test_*.py files.' >&2
             exit 1
           fi
 
@@ -151,13 +151,21 @@ jobs:
           }
 
           package_path='frontend/package.json'
-          if has_script "$package_path" typecheck; then
-            if [[ "$runner" == pnpm ]]; then pnpm --filter @bugpredictor/frontend typecheck; 
-            elif [[ "$runner" == 'pnpm --dir frontend' ]]; then pnpm --dir frontend run typecheck;
-            else npm --prefix frontend run typecheck; fi
-          else
-            echo 'Frontend typecheck: N/A (no typecheck script).'
+          if ! has_script "$package_path" typecheck; then
+            echo 'Frontend is partially configured: frontend/package.json must define a typecheck script.' >&2
+            exit 1
           fi
+          if [[ "$runner" == pnpm ]]; then pnpm --filter @bugpredictor/frontend typecheck;
+          elif [[ "$runner" == 'pnpm --dir frontend' ]]; then pnpm --dir frontend run typecheck;
+          else npm --prefix frontend run typecheck; fi
+
+          if ! has_script "$package_path" build; then
+            echo 'Frontend is partially configured: frontend/package.json must define a build script.' >&2
+            exit 1
+          fi
+          if [[ "$runner" == pnpm ]]; then pnpm --filter @bugpredictor/frontend build;
+          elif [[ "$runner" == 'pnpm --dir frontend' ]]; then pnpm --dir frontend run build;
+          else npm --prefix frontend run build; fi
 
           if has_script "$package_path" test; then
             if [[ "$runner" == pnpm ]]; then pnpm --filter @bugpredictor/frontend test;
@@ -165,12 +173,4 @@ jobs:
             else npm --prefix frontend run test; fi
           else
             echo 'Frontend unit tests: N/A (no test script configured; build/typecheck are not a substitute).'
-          fi
-
-          if has_script "$package_path" build; then
-            if [[ "$runner" == pnpm ]]; then pnpm --filter @bugpredictor/frontend build;
-            elif [[ "$runner" == 'pnpm --dir frontend' ]]; then pnpm --dir frontend run build;
-            else npm --prefix frontend run build; fi
-          else
-            echo 'Frontend build: N/A (no build script).'
           fi
