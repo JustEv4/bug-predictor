@@ -62,7 +62,11 @@ def test_model_load_deserializes_only_after_both_checks(tmp_path, monkeypatch):
     monkeypatch.setattr(inference, "MANIFEST_PATH", manifest_path)
     monkeypatch.setattr(inference, "TRUSTED_MODEL_SHA256", actual)
     model = types.SimpleNamespace(predict_proba=lambda _inputs: [[0.2, 0.8]])
-    fake_joblib = types.SimpleNamespace(load=lambda path: model if Path(path) == artifact else None)
+    def load_verified_stream(stream):
+        assert stream.read() == b"approved model bytes"
+        return model
+
+    fake_joblib = types.SimpleNamespace(load=load_verified_stream)
     monkeypatch.setitem(sys.modules, "joblib", fake_joblib)
 
     loaded, manifest = inference._load_contract()
@@ -72,12 +76,7 @@ def test_model_load_deserializes_only_after_both_checks(tmp_path, monkeypatch):
 
 
 def test_score_has_no_unapproved_production_threshold_or_class(monkeypatch):
-    class ProbabilityResult:
-        def __getitem__(self, index):
-            assert index == (0, 1)
-            return 0.8
-
-    model = types.SimpleNamespace(predict_proba=lambda _inputs: ProbabilityResult())
+    model = types.SimpleNamespace(predict_proba=lambda _inputs: [[0.2, 0.8]])
     monkeypatch.setattr(
         inference,
         "_load_contract",
@@ -117,30 +116,60 @@ def test_zip_enforces_cumulative_uncompressed_limit(monkeypatch):
 
 def test_github_redirect_is_validated_before_second_request(monkeypatch):
     calls = []
-
-    class RedirectResponse:
-        is_redirect = True
-        is_permanent_redirect = False
-        headers = {"Location": "https://attacker.example/payload.zip"}
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-    def fake_get(url, **kwargs):
-        calls.append((url, kwargs))
-        return RedirectResponse()
-
-    monkeypatch.setattr(inference, "_validate_public_host", lambda _host: None)
-    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(get=fake_get))
+    monkeypatch.setattr(
+        inference,
+        "_fetch_pinned_github_url",
+        lambda url: calls.append(url) or (302, {"Location": "https://attacker.example/payload.zip"}, b""),
+    )
 
     with pytest.raises(ValueError, match="URL HTTPS publiques GitHub"):
         inference.score_github_snapshot_zip("https://github.com/acme/project/archive/main.zip")
 
     assert len(calls) == 1
-    assert calls[0][1]["allow_redirects"] is False
+    assert calls == ["https://github.com/acme/project/archive/main.zip"]
+
+
+def test_github_connection_uses_validated_ip_and_hostname_for_tls(monkeypatch):
+    targets = []
+    names = []
+
+    class FakeContext:
+        def wrap_socket(self, sock, *, server_hostname):
+            names.append(server_hostname)
+            return sock
+
+    def fake_create_connection(address, timeout):
+        targets.append(address)
+        return object()
+
+    monkeypatch.setattr(inference.socket, "create_connection", fake_create_connection)
+    connection = inference._PinnedHTTPSConnection("github.com", "8.8.8.8")
+    connection._context = FakeContext()
+    connection.connect()
+
+    assert targets == [("8.8.8.8", 443)]
+    assert names == ["github.com"]
+
+
+def test_zip_loads_model_once_for_all_python_members(monkeypatch):
+    loads = []
+    model = types.SimpleNamespace(predict_proba=lambda sources: [[0.2, 0.8] for _ in sources])
+    monkeypatch.setattr(inference, "_load_contract", lambda: loads.append(True) or (model, {}))
+    archive = make_zip([("a.py", b"print('a')"), ("b.py", b"print('b')")])
+
+    results = inference.score_zip_bytes(archive)
+
+    assert len(results) == 2
+    assert len(loads) == 1
+
+
+def test_local_python_file_is_bounded_before_model_load(tmp_path, monkeypatch):
+    source = tmp_path / "large.py"
+    source.write_bytes(b"x" * (inference.MAX_SOURCE_BYTES + 1))
+    monkeypatch.setattr(inference, "_load_contract", lambda: pytest.fail("invalid input must be rejected first"))
+
+    with pytest.raises(ValueError, match="trop volumineux"):
+        inference.score_python_file(source)
 
 
 def test_notebook_keeps_test_split_unopened_and_data_root_configurable():
@@ -158,6 +187,10 @@ def test_notebook_keeps_test_split_unopened_and_data_root_configurable():
     assert "test_prepared.parquet" not in source
     assert "joblib.dump" not in source
     assert "Aucun seuil de production n’est choisi ni publié ici" in source
+    assert "BUGPREDICTOR_MODEL_SHA256" in source
+    assert "joblib.load(io.BytesIO(model_bytes))" in source
+    assert "joblib.load(MODEL_PATH)" not in source
+    assert "if not review_ready" in source
 
 
 def test_model_manifest_has_no_local_path_or_active_threshold():
