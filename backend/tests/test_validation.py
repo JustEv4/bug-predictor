@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import socket
+import ssl
 import stat
 import tempfile
 import unittest
@@ -239,6 +240,8 @@ class ValidationTests(unittest.TestCase):
                 self.closed = True
 
         class FakeContext:
+            verify_mode = ssl.CERT_REQUIRED
+
             def wrap_socket(self, raw, server_hostname):
                 self.server_hostname = server_hostname
                 self.raw = raw
