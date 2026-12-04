@@ -1,0 +1,30 @@
+{
+  "artifact_sha256": "5b716291ce0abbc6f2566d6f8ad4d350997bb8e522139285d0d834ec13035f64",
+  "artifact_status": "reference_only_not_approved_for_production",
+  "dataset_doi": "10.5281/zenodo.7708984",
+  "feature_contract": {
+    "feature_column": "source",
+    "forbidden_inputs": [
+      "labels",
+      "repo",
+      "filepath as feature",
+      "datetime",
+      "commit",
+      "git history"
+    ],
+    "input": "UTF-8 source code of one Python .py file"
+  },
+  "model_name": "logistic_regression",
+  "model_version": "0.1.0",
+  "output_contract": [
+    "file_id",
+    "risk_score",
+    "score_kind",
+    "warning"
+  ],
+  "score_semantics": "non-calibrated continuous model score for historical file-level defect association",
+  "target": "file_defective",
+  "test_used_by_this_notebook": false,
+  "ticket": "BUG-27",
+  "versioning": "Reference metadata only. Artifact delivery, independent checksum approval, threshold selection, and production integration are separate decisions."
+}
