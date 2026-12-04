@@ -1,0 +1,176 @@
+name: CI
+
+on:
+  push:
+    branches-ignore:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install backend dependencies and quality tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -d backend ]]; then
+            echo 'Backend checks: N/A (no backend directory in this tree).'
+            exit 0
+          fi
+
+          if [[ -f backend/requirements-lock.txt ]]; then
+            python -m pip install --disable-pip-version-check --no-input -r backend/requirements-lock.txt
+          elif [[ -f backend/pyproject.toml ]]; then
+            python -m pip install --disable-pip-version-check --no-input -e backend
+            python -m pip install --disable-pip-version-check --no-input 'pytest==8.3.5' 'ruff==0.11.2'
+          else
+            echo 'Backend is partially configured: add backend/pyproject.toml or backend/requirements-lock.txt.' >&2
+            exit 1
+          fi
+
+      - name: Backend tests, import/security tests, and lint
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -d backend ]]; then
+            echo 'Backend checks: N/A (no backend directory in this tree).'
+            exit 0
+          fi
+
+          mapfile -t sources < <(find backend -type f -name '*.py' ! -path 'backend/tests/*' -print 2>/dev/null || true)
+          mapfile -t tests < <(find backend/tests -type f -name 'test_*.py' -print 2>/dev/null || true)
+          if (( ${#sources[@]} == 0 )); then
+            echo 'Backend is partially configured: no Python sources found under backend/app or backend/src.' >&2
+            exit 1
+          fi
+          if (( ${#tests[@]} == 0 )); then
+            echo 'Backend sources exist but backend/tests has no test_*.py files.' >&2
+            exit 1
+          fi
+
+          if [[ -f backend/tests/test_validation.py ]]; then
+            echo 'Running explicit import/security validation tests.'
+            python -m pytest -q backend/tests/test_validation.py
+          else
+            echo 'Import/security validation tests: N/A (backend/tests/test_validation.py is absent).'
+          fi
+
+          if (( ${#tests[@]} > 0 )); then
+            python -m pytest -q backend/tests
+          else
+            echo 'Backend pytest: N/A (no backend tests in this tree).'
+          fi
+
+          if [[ -f backend/pyproject.toml || -f backend/ruff.toml || -f backend/.ruff.toml || -f backend/setup.cfg ]]; then
+            python -m ruff check backend
+          else
+            echo 'No repository Ruff configuration found; using Ruff default rules.'
+            python -m ruff check backend
+          fi
+
+      - name: Compile historical and backend Python sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          paths=()
+          for path in app backend core data models pipeline tests; do
+            [[ -e "$path" ]] && paths+=("$path")
+          done
+          if (( ${#paths[@]} == 0 )); then
+            echo 'Python syntax check: N/A (no historical or backend source directories).'
+          else
+            echo "Checking Python syntax in: ${paths[*]}"
+            python -m compileall -q "${paths[@]}"
+          fi
+
+      - name: Set up Node.js
+        if: ${{ hashFiles('package.json', 'pnpm-lock.yaml', 'frontend/package.json', 'frontend/pnpm-lock.yaml', 'package-lock.json', 'frontend/package-lock.json') != '' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install frontend dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -d frontend ]]; then
+            echo 'Frontend checks: N/A (no frontend directory in this tree).'
+            exit 0
+          fi
+          [[ -f frontend/package.json ]] || { echo 'Frontend is partially configured: frontend/package.json is missing.' >&2; exit 1; }
+
+          if [[ -f pnpm-workspace.yaml && -f pnpm-lock.yaml && -f package.json ]]; then
+            corepack enable
+            pnpm install --frozen-lockfile
+          elif [[ -f frontend/pnpm-lock.yaml ]]; then
+            corepack enable
+            pnpm --dir frontend install --frozen-lockfile
+          elif [[ -f frontend/package-lock.json ]]; then
+            npm ci --prefix frontend
+          else
+            echo 'Frontend is not reproducibly configured: commit a pnpm-lock.yaml or package-lock.json.' >&2
+            exit 1
+          fi
+
+      - name: Frontend typecheck, unit tests, and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -d frontend ]]; then
+            echo 'Frontend checks: N/A (no frontend directory in this tree).'
+            exit 0
+          fi
+
+          runner=''
+          if [[ -f pnpm-workspace.yaml && -f package.json ]]; then
+            runner='pnpm'
+          elif [[ -f frontend/pnpm-lock.yaml ]]; then
+            runner='pnpm --dir frontend'
+          else
+            runner='npm --prefix frontend run'
+          fi
+
+          has_script() {
+            node -e "const p=require('./$1'); process.exit(p.scripts && p.scripts['$2'] ? 0 : 1)"
+          }
+
+          package_path='frontend/package.json'
+          if ! has_script "$package_path" typecheck; then
+            echo 'Frontend is partially configured: frontend/package.json must define a typecheck script.' >&2
+            exit 1
+          fi
+          if [[ "$runner" == pnpm ]]; then pnpm --filter @bugpredictor/frontend typecheck;
+          elif [[ "$runner" == 'pnpm --dir frontend' ]]; then pnpm --dir frontend run typecheck;
+          else npm --prefix frontend run typecheck; fi
+
+          if ! has_script "$package_path" build; then
+            echo 'Frontend is partially configured: frontend/package.json must define a build script.' >&2
+            exit 1
+          fi
+          if [[ "$runner" == pnpm ]]; then pnpm --filter @bugpredictor/frontend build;
+          elif [[ "$runner" == 'pnpm --dir frontend' ]]; then pnpm --dir frontend run build;
+          else npm --prefix frontend run build; fi
+
+          if has_script "$package_path" test; then
+            if [[ "$runner" == pnpm ]]; then pnpm --filter @bugpredictor/frontend test;
+            elif [[ "$runner" == 'pnpm --dir frontend' ]]; then pnpm --dir frontend run test;
+            else npm --prefix frontend run test; fi
+          else
+            echo 'Frontend unit tests: N/A (no test script configured; build/typecheck are not a substitute).'
+          fi

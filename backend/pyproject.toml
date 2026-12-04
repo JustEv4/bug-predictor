@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bug-predictor-api"
+version = "0.1.0"
+description = "Flask API contract for historical software defect risk analysis"
+requires-python = ">=3.11"
+dependencies = ["Flask==3.1.3"]
+
+[project.optional-dependencies]
+test = ["pytest==8.3.5", "ruff==0.11.2"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
