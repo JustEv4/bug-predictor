@@ -53,7 +53,7 @@ jobs:
             exit 0
           fi
 
-          mapfile -t sources < <(find backend/app backend/src -type f -name '*.py' -print 2>/dev/null || true)
+          mapfile -t sources < <(find backend -type f -name '*.py' ! -path 'backend/tests/*' -print 2>/dev/null || true)
           mapfile -t tests < <(find backend/tests -type f -name 'test_*.py' -print 2>/dev/null || true)
           if (( ${#sources[@]} == 0 )); then
             echo 'Backend is partially configured: no Python sources found under backend/app or backend/src.' >&2
