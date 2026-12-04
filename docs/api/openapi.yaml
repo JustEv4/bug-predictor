@@ -1,0 +1,292 @@
+openapi: 3.1.0
+info:
+  title: Bug Predictor API
+  version: 0.1.0
+  description: >-
+    Contrat REST du MVP d’analyse de sources Python. Le contenu source est traité
+    comme texte et ne doit jamais être exécuté. Les scores décrivent une association
+    historique non calibrée, et ne prouvent pas qu’un fichier contient un bug.
+servers:
+  - url: http://127.0.0.1:5000
+paths:
+  /health:
+    get:
+      summary: Vérifier la disponibilité de l’API
+      responses:
+        '200':
+          description: API disponible
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, status, service]
+                properties:
+                  request_id: { type: string }
+                  status: { type: string, const: ok }
+                  service: { type: string, const: bugpredictor-api }
+  /api/v1/model:
+    get:
+      summary: État du modèle local
+      responses:
+        '200':
+          description: Modèle vérifié et disponible
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [available]
+                properties:
+                  request_id: { type: string }
+                  available: { type: boolean, const: true }
+                  model_name: { type: string }
+                  model_version: { type: string }
+                  selected_threshold: { type: [number, 'null'] }
+        '503':
+          description: Modèle absent, non configuré ou invalide
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, available, reason]
+                properties:
+                  request_id: { type: string }
+                  available: { type: boolean, const: false }
+                  reason: { type: string }
+  /api/v1/evaluation:
+    get:
+      summary: Lire les mesures rapportées et leurs réserves
+      responses:
+        '200':
+          description: Résultats expérimentaux provisoires, non recalculés par l’API
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, status, dataset, model, threshold, metrics, review_conflict, interpretation]
+                properties:
+                  request_id: { type: string }
+                  status: { type: string, const: provisional_review_required }
+                  dataset: { type: object }
+                  model: { type: object }
+                  threshold: { type: object }
+                  metrics: { type: object }
+                  confusion_matrix: { type: object }
+                  test_distribution: { type: object }
+                  review_conflict: { type: object }
+                  interpretation: { type: string }
+  /api/v1/analyses:
+    post:
+      summary: Soumettre une analyse asynchrone
+      description: >-
+        Contrat JSON initial : source et filename, ou github_url. Import sécurisé,
+        persistance et exécution du travail sont livrés dans des tickets distincts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [filename, source]
+                  properties:
+                    filename:
+                      type: string
+                      minLength: 1
+                      maxLength: 240
+                      pattern: '^.{1,240}\.py$'
+                      description: Chemin Python relatif; chemins absolus et segments . ou .. refusés.
+                    source: { type: string, maxLength: 2000000 }
+                - type: object
+                  required: [github_url]
+                  properties:
+                    github_url:
+                      type: string
+                      format: uri
+                      maxLength: 2048
+                      pattern: '^https://(www\.)?github\.com/[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9][A-Za-z0-9._-]{0,99}(?:\.git)?/?$'
+                      description: Dépôt public GitHub, HTTPS, sans port personnalisé, identifiants ni query.
+      responses:
+        '202':
+          description: Requête acceptée par un service d’analyse configuré
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, analysis_id, status, file_count, message]
+                properties:
+                  request_id: { type: string }
+                  analysis_id: { type: string, format: uuid }
+                  status: { type: string, const: queued }
+                  file_count: { type: integer, minimum: 1 }
+                  message: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '413':
+          description: Code source trop volumineux
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    get:
+      summary: Consulter l’historique paginé
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - in: query
+          name: offset
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Métadonnées des analyses
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, items, total, limit, offset]
+                properties:
+                  request_id: { type: string }
+                  items: { type: array, items: { $ref: '#/components/schemas/Analysis' } }
+                  total: { type: integer, minimum: 0 }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/analyses/{analysis_id}:
+    parameters:
+      - $ref: '#/components/parameters/AnalysisId'
+    get:
+      summary: Lire l’état ou les résultats d’une analyse
+      responses:
+        '200':
+          description: État et résultats s’ils sont disponibles
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Analysis' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    delete:
+      summary: Supprimer une analyse terminée de l’historique
+      responses:
+        '200':
+          description: Analyse supprimée
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, deleted]
+                properties:
+                  request_id: { type: string }
+                  deleted: { type: boolean, const: true }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/v1/analyses/{analysis_id}/results:
+    parameters:
+      - $ref: '#/components/parameters/AnalysisId'
+    get:
+      summary: Lire les résultats fichier par fichier
+      responses:
+        '200':
+          description: Résultats d’une analyse terminée
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, analysis_id, status, results]
+                properties:
+                  request_id: { type: string }
+                  analysis_id: { type: string, format: uuid }
+                  status: { type: string, const: succeeded }
+                  results: { type: array, items: { $ref: '#/components/schemas/FileResult' } }
+        '202':
+          description: Analyse en file ou en cours
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, analysis_id, status, results]
+                properties:
+                  request_id: { type: string }
+                  analysis_id: { type: string, format: uuid }
+                  status: { type: string, enum: [queued, processing] }
+                  results: { type: array, maxItems: 0 }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+components:
+  parameters:
+    AnalysisId:
+      in: path
+      name: analysis_id
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [request_id, error]
+      properties:
+        request_id: { type: string }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+    Analysis:
+      type: object
+      required: [request_id, id, status, input_type, created_at, updated_at, file_count, processed_count]
+      properties:
+        request_id: { type: string }
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [queued, processing, succeeded, failed, cancelled] }
+        input_type: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        finished_at: { type: [string, 'null'], format: date-time }
+        file_count: { type: integer, minimum: 0 }
+        processed_count: { type: integer, minimum: 0 }
+        error_code: { type: [string, 'null'] }
+        error_message: { type: [string, 'null'] }
+        results: { type: array, items: { $ref: '#/components/schemas/FileResult' } }
+    FileResult:
+      type: object
+      required: [file_id, risk_score, score_kind, risk_class, threshold, warning]
+      properties:
+        file_id: { type: string }
+        risk_score: { type: number }
+        score_kind: { type: string, const: non-calibrated historical file-level defect association score }
+        risk_class: { type: [string, 'null'] }
+        threshold: { type: [number, 'null'] }
+        warning: { type: string }
+  responses:
+    BadRequest:
+      description: Requête invalide
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    NotFound:
+      description: Analyse introuvable
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Conflict:
+      description: Analyse active ou en échec
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    ServiceUnavailable:
+      description: Service d’analyse ou modèle non disponible
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [request_id, reason]
+            properties:
+              request_id: { type: string }
+              reason: { type: string }
+              error:
+                type: object
+                required: [code, message]
+                properties:
+                  code: { type: string }
+                  message: { type: string }
