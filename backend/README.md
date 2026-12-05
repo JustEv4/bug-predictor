@@ -13,7 +13,16 @@ pip install -e '.[test]'
 python run.py
 ```
 
-L’API écoute par défaut sur `127.0.0.1:5000`. Les variables `BUGPREDICTOR_HOST` et `BUGPREDICTOR_PORT` peuvent modifier cette adresse pour le développement. Aucun serveur de production ou CD n’est configuré ici.
+L’API écoute par défaut sur `127.0.0.1:5000`. Les variables `BUGPREDICTOR_HOST` et `BUGPREDICTOR_PORT` peuvent modifier cette adresse pour le développement. Par défaut, les routes d’analyse restent indisponibles (`503`). Pour une démonstration locale avec persistance, activez explicitement le gateway SQLite et démarrez un second processus worker depuis `backend/` :
+
+```bash
+export BUGPREDICTOR_ENABLE_SQLITE_GATEWAY=1
+export BUGPREDICTOR_DATABASE="$PWD/instance/bugpredictor.sqlite3"
+export BUGPREDICTOR_JOBS_DIR="$PWD/instance/jobs"
+python run.py
+```
+
+Dans un second terminal, depuis le même dossier `backend/`, exportez les mêmes variables puis lancez `python -m app.worker`. Le worker échoue explicitement tant qu’un modèle approuvé et vérifié n’est pas fourni; cette configuration ne constitue pas un déploiement de production. Aucun serveur de production ou CD n’est configuré ici.
 
 ## Routes
 
@@ -29,7 +38,7 @@ Le contrat complet se trouve dans [`../docs/api/openapi.yaml`](../docs/api/opena
 
 ## Gateway SQLite et worker asynchrone
 
-`SqliteAnalysisGateway(database_path, jobs_dir)` est un adaptateur explicite : il n’est pas construit ni démarré par `create_app`. Pour le brancher, l’application de déploiement doit fournir une instance via `create_app({"ANALYSIS_GATEWAY": gateway})`; sans injection, les routes restent en `503`. L’API et le worker sont deux processus séparés : `python -m app.worker` lance le worker depuis `backend/`. Il ne démarre pas automatiquement avec Flask; l’opérateur doit injecter le gateway dans le serveur API et démarrer le worker avec les mêmes chemins de DB et de jobs.
+`SqliteAnalysisGateway(database_path, jobs_dir)` est un adaptateur explicite : il n’est pas construit ou démarré par `create_app` par défaut. Pour le développement local, `BUGPREDICTOR_ENABLE_SQLITE_GATEWAY=1` active l’injection via `backend/run.py`; autrement l’application de déploiement doit fournir une instance via `create_app({"ANALYSIS_GATEWAY": gateway})`. L’API et le worker sont deux processus séparés : `python -m app.worker` lance le worker depuis `backend/`. Il ne démarre pas automatiquement avec Flask; les deux processus doivent utiliser les mêmes chemins de DB et de jobs.
 
 Pour une soumission `source`/`filename`, le gateway valide le chemin et le texte UTF-8, puis écrit un document JSON versionné contenant les sources sous `JOBS_DIR/<analysis_id>/sources.json` par répertoire temporaire privé et renommage atomique; le texte reste inerte et n’est ni journalisé ni exécuté. `file_count` correspond au nombre de sources validées effectivement stockées (ici un fichier par soumission). L’appelant doit fournir un `jobs_dir` persistant et protégé contre l’accès non autorisé.
 
