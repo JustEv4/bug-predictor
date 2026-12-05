@@ -1,45 +1,29 @@
-# bug-predictor
-Machine Learning application for software bug prediction using Git history and code metrics.
+# Bug Predictor
 
-## Continuous integration
+Prototype d’analyse de code Python visant à classer des fichiers selon un score expérimental d’association historique aux défauts. Ce score n’est ni une probabilité calibrée ni la preuve d’un bug actuel. Le MVP porte sur des fichiers/snapshots; il n’analyse pas l’historique des commits. L’application complète n’est pas encore opérationnelle de bout en bout : l’API Flask existe, mais le gateway SQLite est opt-in et aucun worker n’est démarré par défaut.
 
-`.github/workflows/ci.yml` is the repository gate for pull requests targeting `main` and for
-feature-branch pushes. It is deliberately tree-aware because the application work is being
-integrated in separate BUG-30/31/32/33 branches:
+## Développement backend
 
-- when a backend is present, the workflow requires backend tests whenever backend application
-  sources are present, fails an empty or source-only backend tree, runs `pytest`, runs Ruff using
-  the repository configuration when one is present (otherwise Ruff's default rules), and runs an
-  explicit `test_validation.py` import and security test step when that file exists;
-- when a frontend is present, a committed lockfile is required, then the configured typecheck,
-  frontend test script, and production build are run; `typecheck` and `build` scripts are required,
-  while missing frontend unit tests are reported as **not applicable**, not silently treated as
-  passing;
-- historical Python directories are syntax-checked with `compileall` whenever they exist, and
-  controls for components not in a given branch are printed as **not applicable**.
+Prérequis : Python 3.11 ou plus récent. Les commandes suivantes installent le backend et ses outils de test dans un environnement virtuel, puis démarrent l’API de développement :
 
-These checks establish that configured commands execute; they do not judge whether a test suite has
-enough assertions or meaningful fixtures. That remains part of code review and the acceptance
-criteria for the relevant Jira ticket.
+```bash
+cd backend
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -e '.[test]'
+python -m pytest
+python run.py
+```
 
-## Model comparison status
+L’API écoute par défaut sur `127.0.0.1:5000`. Les routes d’analyse renvoient `503` tant qu’un gateway n’est pas explicitement injecté. `backend/README.md` et `docs/api/openapi.yaml` documentent les routes et les limites actuelles. Aucun artefact de modèle n’est fourni; son chargement est bloqué sans checksum de confiance approvisionné séparément.
 
-The BUG-27 robustness notebook is exploratory and has not produced approved performance claims. It
-uses only train/validation data; the locked test split remains reserved for a later independent
-evaluation. Training is gated by the BUG-25 review flag, which is false by default. No model binary
-or production threshold is included. See [`backend/README.md`](backend/README.md) for artifact trust,
-ZIP limits, configurable data location, test coverage, and production boundaries.
+## Vérifications du dépôt
 
-## Deployment prerequisites
+Les pull requests vers `main` et les pushes de branches déclenchent `.github/workflows/ci.yml`. Les checks configurés sont des garde-fous de syntaxe, tests, lint, typecheck et build lorsque les composants sont présents; leur réussite ne certifie pas l’achèvement fonctionnel de l’application.
 
-The current workflow is CI only. It does not deploy, provision staging, or require secrets. Before
-adding continuous delivery, the team must choose an environment that can run the Flask backend and
-asynchronous worker and provide durable persistence; a static-only host is insufficient. The team
-must also decide how the approved model artifact will be delivered at runtime, pin its version and
-independently verify its SHA-256, and define the data-retention and access policy.
+Les conventions de revue et la protection de `main` sont décrites dans `docs/development/review-process.md`. Les livrables CI ne constituent pas un déploiement : aucun environnement staging, service de worker, stockage durable de production ou CD n’est provisionné.
 
-Once those decisions are approved, the intended sequence is an immutable commit/artefact, protected
-GitHub Environment secrets, automatic staging deployment, staging smoke tests (`/health`, worker
-readiness, a small fixture, result retrieval, and a controlled error), human approval, and a known
-rollback artefact. No model binary, database, `.env` file, credential, or hosting assumption belongs
-in this repository.
+## État du modèle et déploiement
+
+Le modèle reste expérimental et son approvisionnement runtime nécessite une version et une empreinte SHA-256 fournies depuis une source approuvée distincte. Aucun binaire, jeu de données, secret ou fichier `.env` ne doit être ajouté au dépôt. Avant tout CD, l’équipe doit choisir un hébergeur compatible avec le backend et un futur worker, définir la persistance, puis valider le flux staging, les smoke tests et le rollback.
