@@ -79,6 +79,23 @@ def test_http_errors_use_the_same_json_envelope(client):
     assert assert_request_id(wrong_method)["error"]["code"] == "HTTP_405"
 
 
+def test_unexpected_exception_does_not_leak_internal_details():
+    class BrokenGateway:
+        def submit(self, _payload):
+            raise RuntimeError("internal-token=do-not-return-this")
+
+    client = create_app({"TESTING": True, "ANALYSIS_GATEWAY": BrokenGateway()}).test_client()
+    response = client.post("/api/v1/analyses", json={"filename": "tiny.py", "source": "pass"})
+
+    assert response.status_code == 500
+    payload = assert_request_id(response)
+    assert payload["error"] == {
+        "code": "INTERNAL_ERROR",
+        "message": "Une erreur inattendue est survenue.",
+    }
+    assert "internal-token" not in response.get_data(as_text=True)
+
+
 def test_submission_contract_delegates_to_injected_gateway(client):
     response = client.post("/api/v1/analyses", json={"filename": "tiny.py", "source": "print(1)\n"})
     payload = assert_request_id(response)
