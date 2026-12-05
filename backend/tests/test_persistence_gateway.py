@@ -79,6 +79,8 @@ def test_live_long_running_worker_is_not_requeued_and_stale_token_is_fenced(tmp_
     claim = claim_next_analysis(path, lease_seconds=7200)
     assert claim is not None
     analysis_id, token = claim
+    # A second worker cannot claim the same job while the first lease is live.
+    assert claim_next_analysis(path) is None
     later = datetime.now(UTC) + timedelta(seconds=5000)
     assert heartbeat_analysis(path, analysis_id, token, lease_seconds=7200)
     assert recover_stale_analyses(path, now=later) == 0

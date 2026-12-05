@@ -22,6 +22,14 @@ These checks establish that configured commands execute; they do not judge wheth
 enough assertions or meaningful fixtures. That remains part of code review and the acceptance
 criteria for the relevant Jira ticket.
 
+## Model comparison status
+
+The BUG-27 robustness notebook is exploratory and has not produced approved performance claims. It
+uses only train/validation data; the locked test split remains reserved for a later independent
+evaluation. Training is gated by the BUG-25 review flag, which is false by default. No model binary
+or production threshold is included. See [`backend/README.md`](backend/README.md) for artifact trust,
+ZIP limits, configurable data location, test coverage, and production boundaries.
+
 ## Deployment prerequisites
 
 The current workflow is CI only. It does not deploy, provision staging, or require secrets. Before
