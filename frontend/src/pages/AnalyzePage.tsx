@@ -14,9 +14,14 @@ export function AnalyzePage() {
   const [githubUrl, setGithubUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const sourceBytes = new Blob([source]).size;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (mode === 'code' && sourceBytes > MAX_SOURCE) {
+      setError('Le code dépasse la limite de 2 000 000 octets UTF‑8.');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -39,7 +44,7 @@ export function AnalyzePage() {
     </div>
     <section className="form-panel">
       <form onSubmit={submit}>
-        <div className="mode-tabs" aria-label="Type d’entrée">
+        <div className="mode-tabs" role="group" aria-label="Type d’entrée">
           <button type="button" className={mode === 'code' ? 'is-active' : ''} aria-pressed={mode === 'code'} onClick={() => setMode('code')}>Code Python</button>
           <button type="button" className={mode === 'github' ? 'is-active' : ''} aria-pressed={mode === 'github'} onClick={() => setMode('github')}>Dépôt GitHub</button>
         </div>
@@ -47,8 +52,8 @@ export function AnalyzePage() {
           <label htmlFor="filename">Nom du fichier</label>
           <input id="filename" value={filename} onChange={(e) => setFilename(e.target.value)} maxLength={240} required pattern=".*\.py" />
           <label htmlFor="source">Code Python</label>
-          <textarea id="source" className="code-area" value={source} onChange={(e) => setSource(e.target.value)} placeholder={'def example():\n    return True'} rows={12} maxLength={MAX_SOURCE} required spellCheck={false} />
-          <div className="field-foot"><small>UTF‑8 · code non exécuté</small><small>{new Blob([source]).size.toLocaleString('fr-FR')} / 2 000 000 octets</small></div>
+          <textarea id="source" className="code-area" value={source} onChange={(e) => setSource(e.target.value)} placeholder={'def example():\n    return True'} rows={12} required spellCheck={false} aria-describedby="source-size" />
+          <div className="field-foot"><small>UTF‑8 · code non exécuté</small><small id="source-size">{sourceBytes.toLocaleString('fr-FR')} / 2 000 000 octets</small></div>
         </div>}
         {mode === 'github' && <div className="field-stack">
           <label htmlFor="github">URL HTTPS d’un dépôt GitHub public</label>
@@ -58,7 +63,7 @@ export function AnalyzePage() {
         {error && <div className="form-error" role="alert"><Icon name="close" size={16} />{error}</div>}
         <div className="form-submit-row">
           <span className="submit-note">Score de classement expérimental — pas un pourcentage.</span>
-          <button className="button button--primary" type="submit" disabled={busy || (mode === 'code' && !source.trim()) || (mode === 'github' && !githubUrl.trim())}>{busy ? 'Envoi…' : 'Lancer l’analyse'} <Icon name="arrow" size={16} /></button>
+          <button className="button button--primary" type="submit" disabled={busy || (mode === 'code' && (!source.trim() || sourceBytes > MAX_SOURCE)) || (mode === 'github' && !githubUrl.trim())}>{busy ? 'Envoi…' : 'Lancer l’analyse'} <Icon name="arrow" size={16} /></button>
         </div>
       </form>
     </section>
