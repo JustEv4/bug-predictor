@@ -8,7 +8,15 @@ from pathlib import Path
 from typing import Any
 
 from app.errors import APIError
-from app.persistence import create_analysis, delete_analysis, get_analysis, initialize_database, list_analyses
+from app.persistence import (
+    connect,
+    delete_analysis,
+    get_analysis,
+    initialize_database,
+    list_analyses,
+    reconcile_orphaned_job_directories,
+    utc_now,
+)
 from app.validation import InputError, decode_python_source
 
 
@@ -20,6 +28,7 @@ class SqliteAnalysisGateway:
         self.jobs_dir = Path(jobs_dir)
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         initialize_database(self.database_path)
+        reconcile_orphaned_job_directories(self.database_path, self.jobs_dir)
 
     def submit(self, payload: dict[str, Any]) -> dict[str, Any]:
         if "github_url" in payload:
@@ -37,7 +46,10 @@ class SqliteAnalysisGateway:
         analysis_id = str(uuid.uuid4())
         job_dir = self.jobs_dir / analysis_id
         temporary = self.jobs_dir / f".{analysis_id}.{uuid.uuid4().hex}.tmp"
+        db = connect(self.database_path)
         try:
+            # Keep the queued row invisible until the atomically renamed source is present.
+            db.execute("BEGIN IMMEDIATE")
             temporary.mkdir(mode=0o700)
             file_path = temporary / "sources.json"
             with file_path.open("x", encoding="utf-8") as stream:
@@ -50,11 +62,21 @@ class SqliteAnalysisGateway:
                 os.fsync(stream.fileno())
             os.chmod(file_path, 0o600)
             os.replace(temporary, job_dir)
-            create_analysis(self.database_path, analysis_id, "source", 1)
+            now = utc_now()
+            db.execute(
+                "INSERT INTO analyses(id,status,input_type,created_at,updated_at,file_count) "
+                "VALUES(?,?,?,?,?,?)",
+                (analysis_id, "queued", "source", now, now, 1),
+            )
+            db.execute("COMMIT")
         except Exception:
+            if db.in_transaction:
+                db.execute("ROLLBACK")
             shutil.rmtree(temporary, ignore_errors=True)
             shutil.rmtree(job_dir, ignore_errors=True)
             raise
+        finally:
+            db.close()
         return {
             "analysis_id": analysis_id,
             "status": "queued",

@@ -243,12 +243,40 @@ def cleanup_expired_analyses(database_path: str | Path, jobs_dir: str | Path, no
     return len(expired_ids)
 
 
-def recover_stale_analyses(
-    database_path: str | Path, stale_after: timedelta = timedelta(minutes=10), now: datetime | None = None
+def reconcile_orphaned_job_directories(
+    database_path: str | Path,
+    jobs_dir: str | Path,
+    now: datetime | None = None,
+    grace_period: timedelta = timedelta(hours=1),
 ) -> int:
+    """Remove untracked job directories left by a crash after the file rename."""
+    if grace_period.total_seconds() <= 0:
+        raise ValueError("grace_period must be positive")
+    now = now or datetime.now(UTC)
+    cutoff = (now - grace_period).timestamp()
+    with _connection(database_path) as db:
+        known_ids = {row[0] for row in db.execute("SELECT id FROM analyses").fetchall()}
+    root = Path(jobs_dir)
+    if not root.is_dir():
+        return 0
+    removed = 0
+    for child in root.iterdir():
+        try:
+            if (
+                child.is_dir()
+                and not child.is_symlink()
+                and child.name not in known_ids
+                and child.stat().st_mtime < cutoff
+            ):
+                shutil.rmtree(child)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def recover_stale_analyses(database_path: str | Path, now: datetime | None = None) -> int:
     """Requeue only jobs whose explicit lease expired; heartbeat renews live jobs."""
-    if stale_after.total_seconds() <= 0:
-        raise ValueError("stale_after must be positive")
     now = now or datetime.now(UTC)
     stamp = now.isoformat(timespec="microseconds")
     with _connection(database_path) as db:

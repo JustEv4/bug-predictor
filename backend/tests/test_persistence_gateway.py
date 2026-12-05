@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -50,6 +51,18 @@ def test_submit_list_get_results_and_errors(tmp_path: Path):
     assert status == 202 and pending["results"] == []
     with pytest.raises(APIError, match="introuvable"):
         gateway.get("missing")
+
+
+def test_gateway_startup_reconciles_old_orphaned_job_directory(tmp_path: Path):
+    jobs_dir = tmp_path / "jobs"
+    orphan = jobs_dir / ".crashed-after-source-rename"
+    orphan.mkdir(parents=True)
+    old = (datetime.now(UTC) - timedelta(hours=2)).timestamp()
+    os.utime(orphan, (old, old))
+
+    SqliteAnalysisGateway(tmp_path / "bugpredictor.sqlite3", jobs_dir)
+
+    assert not orphan.exists()
 
 
 def test_migration_is_repeatable_for_existing_unversioned_pr_schema(tmp_path: Path):
