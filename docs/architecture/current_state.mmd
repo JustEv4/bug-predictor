@@ -1,0 +1,38 @@
+sequenceDiagram
+    autonumber
+    actor User as Utilisatrice
+    participant UI as React/Vite
+    participant API as Flask API
+    participant Val as Validation
+    participant GW as SqliteAnalysisGateway (opt-in)
+    participant DB as SQLite database
+    participant Worker as Worker absent
+    participant Model as Inférence/modèle non raccordé
+
+    User->>UI: Colle un fichier Python ou saisit une URL publique
+    UI->>API: POST /api/v1/analyses (JSON)
+    API->>API: Vérifie le contrat de requête
+    alt Aucun gateway injecté (configuration par défaut)
+        API-->>UI: 503 ANALYSIS_SERVICE_UNAVAILABLE
+    else Gateway SQLite explicitement injecté
+        API->>GW: submit(payload)
+        GW->>Val: Valide le code source/chemin
+        Val-->>GW: Source validée comme texte inerte
+        alt Entrée source Python
+            GW->>DB: Enregistre job et sources temporairement
+            DB-->>GW: analysis_id, status=queued
+            GW-->>API: Job accepté
+            API-->>UI: 202 queued
+            UI->>API: GET /api/v1/analyses/{id}
+            API->>GW: get(id)
+            GW-->>API: queued, processed_count=0
+            API-->>UI: 200 — état en attente
+            UI->>API: GET /api/v1/analyses/{id}/results
+            API->>GW: results(id)
+            GW-->>API: results=[]
+            API-->>UI: 202 — aucun résultat disponible
+        else URL GitHub
+            GW-->>API: 501 GITHUB_SOURCE_UNSUPPORTED
+            API-->>UI: Erreur contrôlée
+        end
+    end

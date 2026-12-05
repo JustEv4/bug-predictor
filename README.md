@@ -1,45 +1,58 @@
-# bug-predictor
-Machine Learning application for software bug prediction using Git history and code metrics.
+# Bug Predictor
 
-## Continuous integration
+Bug Predictor vise à classer les fichiers Python selon leur association historique avec des défauts. Le résultat attendu est une aide au tri et à la revue humaine, pas la preuve qu’un fichier contient déjà un bug.
 
-`.github/workflows/ci.yml` is the repository gate for pull requests targeting `main` and for
-feature-branch pushes. It is deliberately tree-aware because the application work is being
-integrated in separate BUG-30/31/32/33 branches:
+## État actuel
 
-- when a backend is present, the workflow requires backend tests whenever backend application
-  sources are present, fails an empty or source-only backend tree, runs `pytest`, runs Ruff using
-  the repository configuration when one is present (otherwise Ruff's default rules), and runs an
-  explicit `test_validation.py` import and security test step when that file exists;
-- when a frontend is present, a committed lockfile is required, then the configured typecheck,
-  frontend test script, and production build are run; `typecheck` and `build` scripts are required,
-  while missing frontend unit tests are reported as **not applicable**, not silently treated as
-  passing;
-- historical Python directories are syntax-checked with `compileall` whenever they exist, and
-  controls for components not in a given branch are printed as **not applicable**.
+Le dépôt contient une interface React/Vite, un contrat d’API Flask, la validation sécurisée de sources inertes, un gateway SQLite opt-in et un adaptateur d’inférence non raccordé. Aucun worker ne traite les analyses; sans gateway injecté l’API d’analyse répond `503`, et avec le gateway SQLite les jobs restent `queued`. GitHub via le gateway retourne `501 GITHUB_SOURCE_UNSUPPORTED`. Aucun modèle approuvé, seuil de production, déploiement ou CD n’est livré.
 
-These checks establish that configured commands execute; they do not judge whether a test suite has
-enough assertions or meaningful fixtures. That remains part of code review and the acceptance
-criteria for the relevant Jira ticket.
+Consultez le [guide de livraison et de démonstration BUG-36](docs/BUG-36-release-demo.md) pour les instructions exactes, la provenance de Defectors, le parcours montrable et les limites. Le [diagramme de séquence de l’architecture actuelle](docs/architecture/current_state.mmd) sépare les composants livrés de ceux qui manquent. Les [documents d’architecture](docs/architecture/architecture.md) et le [contrat de données](docs/architecture/data_contract.md) ont été alignés sur les observations du dépôt et du rapport BUG-19.
 
-## Model comparison status
+## Vérifications locales
 
-The BUG-27 robustness notebook is exploratory and has not produced approved performance claims. It
-uses only train/validation data; the locked test split remains reserved for a later independent
-evaluation. Training is gated by the BUG-25 review flag, which is false by default. No model binary
-or production threshold is included. See [`backend/README.md`](backend/README.md) for artifact trust,
-ZIP limits, configurable data location, test coverage, and production boundaries.
+Prérequis : Python 3.11+ pour le backend et Node.js `^20.19.0` ou `>=22.12.0` pour le frontend.
 
-## Deployment prerequisites
+Backend, depuis `backend/` :
 
-The current workflow is CI only. It does not deploy, provision staging, or require secrets. Before
-adding continuous delivery, the team must choose an environment that can run the Flask backend and
-asynchronous worker and provide durable persistence; a static-only host is insufficient. The team
-must also decide how the approved model artifact will be delivered at runtime, pin its version and
-independently verify its SHA-256, and define the data-retention and access policy.
+```bash
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -e '.[test]'
+python run.py
+```
 
-Once those decisions are approved, the intended sequence is an immutable commit/artefact, protected
-GitHub Environment secrets, automatic staging deployment, staging smoke tests (`/health`, worker
-readiness, a small fixture, result retrieval, and a controlled error), human approval, and a known
-rollback artefact. No model binary, database, `.env` file, credential, or hosting assumption belongs
-in this repository.
+Frontend, dans un second terminal, depuis `frontend/` :
+
+```bash
+npm ci
+npm run dev
+```
+
+Vite relaie les routes `/api` et `/health` vers `127.0.0.1:5000`. La commande démarre l’interface et l’API, pas un worker ni une analyse fonctionnelle. Avec la configuration par défaut, `/health` répond `200`; `/api/v1/model` et la soumission d’analyse indiquent que le service n’est pas configuré.
+
+Tests backend et qualité, depuis la racine :
+
+```bash
+python -m pip install -e './backend[test]'
+python -m pytest -q backend/tests
+python -m ruff check backend
+```
+
+Tests frontend et build :
+
+```bash
+npm ci --prefix frontend
+npm --prefix frontend test
+npm --prefix frontend run typecheck
+npm --prefix frontend run build
+```
+
+## Données et résultats
+
+Le dataset est [Defectors, Zenodo record 7708984](https://zenodo.org/records/7708984), DOI `10.5281/zenodo.7708984`. Le rapport BUG-19 porte seulement sur la famille temporelle auditée; il décrit le schéma `lines`, les limites du label dérivé et des recouvrements restant à examiner. Le split test demeure réservé et aucune performance indépendante finale n’est approuvée. L’endpoint `/api/v1/evaluation` expose des résultats rapportés provisoires, il ne recalcule pas de métriques.
+
+## CI et déploiement
+
+`.github/workflows/ci.yml` exécute les tests backend, Ruff, la compilation Python, les tests/typecheck/build frontend sur push de branches et PR vers `main`. Il s’agit de CI uniquement : aucun déploiement, staging ou CD n’est configuré. La protection de `main` exige revue indépendante, checks réussis et conversations résolues.
+
+Un déploiement fonctionnel nécessitera encore la réconciliation des revues BUG-25/BUG-26, l’approbation de l’artefact modèle, l’intégration du worker et de l’inférence, une évaluation indépendante après gel du protocole, puis des décisions d’hébergement, de stockage durable, de sécurité et de rollback. Ne commitez jamais de datasets volumineux, modèles binaires, bases locales, secrets ou fichiers `.env`.
