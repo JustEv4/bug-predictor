@@ -1,40 +1,64 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import uuid
 from pathlib import Path
 from typing import Any
 
 from app.errors import APIError
-from app.persistence import (
-    create_analysis,
-    delete_analysis,
-    get_analysis,
-    initialize_database,
-    list_analyses,
-)
+from app.persistence import create_analysis, delete_analysis, get_analysis, initialize_database, list_analyses
+from app.validation import InputError, decode_python_source
 
 
 class SqliteAnalysisGateway:
-    """Persist analysis metadata behind the API gateway boundary.
+    """SQLite metadata adapter plus atomic inert storage of validated source text."""
 
-    Source contents are deliberately not written by this adapter. A later worker
-    integration can accept validated source files through an explicit job store.
-    """
-
-    def __init__(self, database_path: str | Path):
+    def __init__(self, database_path: str | Path, jobs_dir: str | Path):
         self.database_path = Path(database_path)
+        self.jobs_dir = Path(jobs_dir)
+        self.jobs_dir.mkdir(parents=True, exist_ok=True)
         initialize_database(self.database_path)
 
     def submit(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if "github_url" in payload:
+            raise APIError(
+                "GITHUB_SOURCE_UNSUPPORTED",
+                "Le gateway SQLite ne télécharge pas les dépôts GitHub; aucune analyse n’a été mise en file.",
+                501,
+            )
+        try:
+            source = decode_python_source(payload.get("filename"), payload.get("source").encode("utf-8"))
+        except (AttributeError, TypeError, InputError) as exc:
+            raise APIError(
+                "INVALID_ANALYSIS_REQUEST", "Le gateway attend un fichier Python UTF-8 déjà validé.", 400
+            ) from exc
         analysis_id = str(uuid.uuid4())
-        input_type = "github_snapshot" if "github_url" in payload else "source"
-        file_count = 1
-        create_analysis(self.database_path, analysis_id, input_type, file_count)
+        job_dir = self.jobs_dir / analysis_id
+        temporary = self.jobs_dir / f".{analysis_id}.{uuid.uuid4().hex}.tmp"
+        try:
+            temporary.mkdir(mode=0o700)
+            file_path = temporary / "sources.json"
+            with file_path.open("x", encoding="utf-8") as stream:
+                json.dump(
+                    {"version": 1, "files": [{"path": source.path, "content": source.content}]},
+                    stream,
+                    ensure_ascii=False,
+                )
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.chmod(file_path, 0o600)
+            os.replace(temporary, job_dir)
+            create_analysis(self.database_path, analysis_id, "source", 1)
+        except Exception:
+            shutil.rmtree(temporary, ignore_errors=True)
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
         return {
             "analysis_id": analysis_id,
             "status": "queued",
-            "file_count": file_count,
+            "file_count": 1,
             "message": "Analyse acceptée et enregistrée dans la file.",
         }
 
@@ -56,8 +80,11 @@ class SqliteAnalysisGateway:
             return {"analysis_id": analysis_id, "status": row["status"], "results": []}, 202
         if row["status"] == "failed":
             raise APIError(row["error_code"] or "ANALYSIS_FAILED", row["error_message"] or "Analyse échouée.", 409)
-        results = json.loads(row.get("results_json") or "[]")
-        return {"analysis_id": analysis_id, "status": row["status"], "results": results}
+        return {
+            "analysis_id": analysis_id,
+            "status": row["status"],
+            "results": json.loads(row.get("results_json") or "[]"),
+        }
 
     def delete(self, analysis_id: str) -> dict[str, Any]:
         row = get_analysis(self.database_path, analysis_id)
@@ -67,21 +94,25 @@ class SqliteAnalysisGateway:
             raise APIError("ANALYSIS_RUNNING", "Une analyse en cours ne peut pas être supprimée.", 409)
         if not delete_analysis(self.database_path, analysis_id):
             raise APIError("ANALYSIS_NOT_FOUND", "Analyse introuvable.", 404)
+        shutil.rmtree(self.jobs_dir / analysis_id, ignore_errors=True)
         return {"deleted": True}
 
     @staticmethod
     def _serialize(row: dict[str, Any], *, include_results: bool = False) -> dict[str, Any]:
         result = {
-            "id": row["id"],
-            "status": row["status"],
-            "input_type": row["input_type"],
-            "created_at": row["created_at"],
-            "updated_at": row["updated_at"],
-            "finished_at": row["finished_at"],
-            "file_count": row["file_count"],
-            "processed_count": row["processed_count"],
-            "error_code": row["error_code"],
-            "error_message": row["error_message"],
+            key: row[key]
+            for key in (
+                "id",
+                "status",
+                "input_type",
+                "created_at",
+                "updated_at",
+                "finished_at",
+                "file_count",
+                "processed_count",
+                "error_code",
+                "error_message",
+            )
         }
         if include_results:
             result["results"] = json.loads(row.get("results_json") or "[]")
