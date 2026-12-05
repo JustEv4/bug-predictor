@@ -81,6 +81,8 @@ export function ResultsPage() {
 
     {analysis?.status === 'failed' && <div className="failure-panel"><span className="failure-mark">!</span><div><h3>L’analyse n’a pas abouti.</h3><p>{analysis.error_message ?? 'Vérifiez les fichiers et leurs limites, puis réessayez.'}</p><small>Référence : {analysis.error_code}</small></div><Link className="button button--quiet" to="/app/analyze">Réessayer</Link></div>}
 
+    {analysis?.status === 'cancelled' && <div className="failure-panel" role="status"><span className="failure-mark">×</span><div><h3>L’analyse a été annulée.</h3><p>{analysis.error_message ?? 'Aucun résultat ne sera produit pour cette analyse.'}</p>{analysis.error_code && <small>Référence : {analysis.error_code}</small>}</div><Link className="button button--quiet" to="/app/analyze">Lancer une nouvelle analyse</Link></div>}
+
     {analysis?.status === 'succeeded' && <>
       <aside className="results-quick-guide" role="note">
         <strong>Comment lire ce classement</strong>

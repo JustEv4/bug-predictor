@@ -39,9 +39,9 @@ export function AnalyzePage() {
     </div>
     <section className="form-panel">
       <form onSubmit={submit}>
-        <div className="mode-tabs" role="tablist" aria-label="Type d’entrée">
-          <button type="button" className={mode === 'code' ? 'is-active' : ''} onClick={() => setMode('code')}>Code Python</button>
-          <button type="button" className={mode === 'github' ? 'is-active' : ''} onClick={() => setMode('github')}>Dépôt GitHub</button>
+        <div className="mode-tabs" aria-label="Type d’entrée">
+          <button type="button" className={mode === 'code' ? 'is-active' : ''} aria-pressed={mode === 'code'} onClick={() => setMode('code')}>Code Python</button>
+          <button type="button" className={mode === 'github' ? 'is-active' : ''} aria-pressed={mode === 'github'} onClick={() => setMode('github')}>Dépôt GitHub</button>
         </div>
         {mode === 'code' && <div className="field-stack">
           <label htmlFor="filename">Nom du fichier</label>

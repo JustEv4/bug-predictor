@@ -30,7 +30,7 @@ export function LandingPage() {
       <section className="landing-proof" id="method">
         <div className="section-intro"><p className="eyebrow">CE QUE L’OUTIL FAIT</p><h2>Prioriser une lecture.<br /><em>Pas remplacer le jugement.</em></h2></div>
         <div className="proof-list">
-          <article><span className="proof-index">A</span><div><h3>Le contenu, pas l’historique</h3><p>Fichier `.py`, code collé, ZIP et snapshot public. Les commits ne sont jamais analysés; le code utilisateur n’est jamais exécuté.</p></div></article>
+          <article><span className="proof-index">A</span><div><h3>Le contenu, pas l’historique</h3><p>Code Python collé ou snapshot public d’un dépôt GitHub. Les commits ne sont jamais analysés; le code utilisateur n’est jamais exécuté.</p></div></article>
           <article><span className="proof-index">B</span><div><h3>Un score à interpréter avec prudence</h3><p>Le modèle apprend des associations Defectors au niveau fichier. Le score n’est pas calibré et ne désigne aucune ligne fautive.</p></div></article>
           <article><span className="proof-index">C</span><div><h3>Des limites affichées, pas cachées</h3><p>Les mesures publiées sont provisoires : l’audit des partitions comporte une incohérence qui reste à réconcilier.</p></div></article>
         </div>
