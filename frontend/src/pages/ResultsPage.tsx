@@ -57,7 +57,9 @@ export function ResultsPage() {
     };
   }, [analysisId, retryToken]);
 
-  const results = analysis?.results ?? [];
+  // Sort at the presentation boundary so the promised ranking does not depend
+  // on backend insertion order. Modern JS sorting is stable for tied scores.
+  const results = [...(analysis?.results ?? [])].sort((left, right) => right.risk_score - left.risk_score);
   const percent = analysis?.file_count ? Math.round((analysis.processed_count / analysis.file_count) * 100) : 0;
 
   return <div className="results-simple">
