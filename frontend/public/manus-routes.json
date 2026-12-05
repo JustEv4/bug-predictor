@@ -1,0 +1,1 @@
+{"routes":[{"path":"/","title":"BugPredictor — accueil"},{"path":"/app","title":"Vue d’ensemble"},{"path":"/app/analyze","title":"Nouvelle analyse"},{"path":"/app/history","title":"Historique"},{"path":"/app/evaluation","title":"Évaluation du modèle"},{"path":"/app/settings","title":"Paramètres"},{"path":"/app/analyses/:analysisId","title":"Résultats d’analyse"}]}
