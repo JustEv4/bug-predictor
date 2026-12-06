@@ -19,6 +19,7 @@ from app.persistence import (
     recover_stale_analyses,
 )
 from app.sqlite_gateway import SqliteAnalysisGateway
+from app.validation import InputError, SourceFile
 
 
 def gateway_at(tmp_path: Path) -> SqliteAnalysisGateway:
@@ -35,11 +36,35 @@ def test_submit_atomically_preserves_validated_inert_source(tmp_path: Path):
     assert not list((tmp_path / "jobs").glob("*.tmp"))
 
 
-def test_github_is_fail_closed_and_does_not_enqueue(tmp_path: Path):
+def test_github_snapshot_is_stored_as_normalized_inert_sources(tmp_path: Path, monkeypatch):
     gateway = gateway_at(tmp_path)
+    seen = []
+    monkeypatch.setattr(
+        "app.sqlite_gateway.import_github_repository",
+        lambda url: seen.append(url) or [SourceFile("repo/src/main.py", "print('inert')\n")],
+    )
+
+    accepted = gateway.submit({"github_url": "https://github.com/example/repo"})
+
+    assert seen == ["https://github.com/example/repo"]
+    assert accepted["file_count"] == 1
+    record = gateway.get(accepted["analysis_id"])
+    assert record["input_type"] == "github"
+    stored = json.loads((tmp_path / "jobs" / accepted["analysis_id"] / "sources.json").read_text())
+    assert stored["files"] == [{"path": "repo/src/main.py", "content": "print('inert')\n"}]
+
+
+def test_github_import_error_is_controlled_and_does_not_enqueue(tmp_path: Path, monkeypatch):
+    gateway = gateway_at(tmp_path)
+
+    def fail_import(_url):
+        raise InputError("GITHUB_UNAVAILABLE", "Le dépôt GitHub n’est pas accessible.", 502)
+
+    monkeypatch.setattr("app.sqlite_gateway.import_github_repository", fail_import)
     with pytest.raises(APIError) as error:
         gateway.submit({"github_url": "https://github.com/example/repo"})
-    assert error.value.code == "GITHUB_SOURCE_UNSUPPORTED"
+    assert error.value.code == "GITHUB_UNAVAILABLE"
+    assert error.value.status == 502
     assert gateway.list(limit=20, offset=0)["total"] == 0
 
 
@@ -112,7 +137,7 @@ def test_live_long_running_worker_is_not_requeued_and_stale_token_is_fenced(tmp_
     assert not fail_analysis(path, analysis_id, "STALE", "obsolete", token)
 
 
-def test_routes_use_gateway_only_when_explicitly_injected(tmp_path: Path):
+def test_routes_use_gateway_only_when_explicitly_injected(tmp_path: Path, monkeypatch):
     unconfigured = create_app({"TESTING": True}).test_client()
     assert unconfigured.post("/api/v1/analyses", json={"filename": "x.py", "source": "pass"}).status_code == 503
     gateway = gateway_at(tmp_path)
@@ -120,9 +145,15 @@ def test_routes_use_gateway_only_when_explicitly_injected(tmp_path: Path):
     response = client.post("/api/v1/analyses", json={"filename": "x.py", "source": "pass"})
     assert response.status_code == 202
     assert (tmp_path / "jobs" / response.get_json()["analysis_id"] / "sources.json").exists()
-    unsupported = client.post("/api/v1/analyses", json={"github_url": "https://github.com/example/repo"})
-    assert unsupported.status_code == 501
-    assert unsupported.get_json()["error"]["code"] == "GITHUB_SOURCE_UNSUPPORTED"
+    monkeypatch.setattr(
+        "app.sqlite_gateway.import_github_repository",
+        lambda _url: [SourceFile("repo/x.py", "pass\n")],
+    )
+    github = client.post("/api/v1/analyses", json={"github_url": "https://github.com/example/repo"})
+    assert github.status_code == 202
+    github_id = github.get_json()["analysis_id"]
+    assert gateway.get(github_id)["input_type"] == "github"
+
 
 
 def test_api_sqlite_submission_remains_queued_without_a_worker(tmp_path: Path):

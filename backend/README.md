@@ -13,7 +13,16 @@ pip install -e '.[test]'
 python run.py
 ```
 
-L’API écoute par défaut sur `127.0.0.1:5000`. Les variables `BUGPREDICTOR_HOST` et `BUGPREDICTOR_PORT` peuvent modifier cette adresse pour le développement. Aucun serveur de production ou CD n’est configuré ici.
+L’API écoute par défaut sur `127.0.0.1:5000`. Les variables `BUGPREDICTOR_HOST` et `BUGPREDICTOR_PORT` peuvent modifier cette adresse pour le développement. Par défaut, les routes d’analyse restent indisponibles (`503`). Pour une démonstration locale avec persistance, activez explicitement le gateway SQLite et démarrez un second processus worker depuis `backend/` :
+
+```bash
+export BUGPREDICTOR_ENABLE_SQLITE_GATEWAY=1
+export BUGPREDICTOR_DATABASE="$PWD/instance/bugpredictor.sqlite3"
+export BUGPREDICTOR_JOBS_DIR="$PWD/instance/jobs"
+python run.py
+```
+
+Dans un second terminal, depuis le même dossier `backend/`, exportez les mêmes variables puis lancez `python -m app.worker`. Le worker échoue explicitement tant qu’un modèle approuvé et vérifié n’est pas fourni; cette configuration ne constitue pas un déploiement de production. Aucun serveur de production ou CD n’est configuré ici.
 
 ## Routes
 
@@ -27,15 +36,17 @@ Chaque réponse JSON porte un identifiant de requête dans le corps et dans `X-R
 
 Le contrat complet se trouve dans [`../docs/api/openapi.yaml`](../docs/api/openapi.yaml). Les tests se lancent avec `pytest` depuis le dossier `backend/`.
 
-## Gateway SQLite BUG-30 (opt-in, sans worker)
+## Gateway SQLite et worker asynchrone
 
-`SqliteAnalysisGateway(database_path, jobs_dir)` est un adaptateur explicite : il n’est pas construit ni démarré par `create_app`. Pour le brancher, l’application de déploiement doit fournir une instance via `create_app({"ANALYSIS_GATEWAY": gateway})`; sans injection, les routes restent en `503`. `backend/run.py` ne démarre aucun worker. Les tests d’intégration vérifient les routes avec et sans injection.
+`SqliteAnalysisGateway(database_path, jobs_dir)` est un adaptateur explicite : il n’est pas construit ou démarré par `create_app` par défaut. Pour le développement local, `BUGPREDICTOR_ENABLE_SQLITE_GATEWAY=1` active l’injection via `backend/run.py`; autrement l’application de déploiement doit fournir une instance via `create_app({"ANALYSIS_GATEWAY": gateway})`. L’API et le worker sont deux processus séparés : `python -m app.worker` lance le worker depuis `backend/`. Il ne démarre pas automatiquement avec Flask; les deux processus doivent utiliser les mêmes chemins de DB et de jobs.
 
-Pour une soumission `source`/`filename`, le gateway valide le chemin et le texte UTF-8, puis écrit un document JSON versionné contenant les sources sous `JOBS_DIR/<analysis_id>/sources.json` par répertoire temporaire privé et renommage atomique; le texte reste inerte et n’est ni journalisé ni exécuté. `file_count` correspond au nombre de sources validées effectivement stockées (ici un fichier par soumission). L’appelant doit fournir un `jobs_dir` persistant et protégé contre l’accès non autorisé.
+Pour une soumission `source`/`filename`, le gateway valide le chemin et le texte UTF-8. Pour `github_url`, il appelle l’importeur public existant : URL canonique HTTPS `github.com/owner/repo`, téléchargement borné avec pinning TLS et validation de chaque redirection, puis extraction en mémoire des seuls fichiers Python admissibles; aucun token n’est requis. Dans les deux cas, il écrit les sources normalisées dans un document JSON versionné sous `JOBS_DIR/<analysis_id>/sources.json` par répertoire temporaire privé et renommage atomique; le texte reste inerte et n’est ni journalisé ni exécuté. `file_count` correspond au nombre de sources Python validées stockées. L’appelant doit fournir un `jobs_dir` persistant et protégé contre l’accès non autorisé.
 
-Le gateway n’implémente pas le téléchargement GitHub : une soumission GitHub reçoit `501 GITHUB_SOURCE_UNSUPPORTED` avant création d’un job. Il n’existe pas de worker/intégration d’inférence livré ici; les jobs restent donc queued tant qu’un worker séparé n’est pas construit et branché. Le worker futur doit réclamer le job via `claim_next_analysis` (jeton fencing retourné), renouveler périodiquement son lease via `heartbeat_analysis`, et ne publier progression/résultat qu’avec le jeton courant. Lease par défaut : 600 s. La récupération ne remet en file que les jobs `processing` dont le lease explicite est expiré; les lignes `processing` historiques sans lease ne sont volontairement pas réenfilées automatiquement afin d’éviter de dupliquer un traitement potentiellement vivant. À l’initialisation du gateway, les répertoires de jobs sans ligne SQLite sont supprimés lorsqu’ils sont plus anciens que le délai de grâce d’une heure; cela récupère les fichiers laissés par un arrêt brutal après le renommage atomique, tout en laissant le temps à une soumission concurrente de finaliser sa transaction.
+Le worker réclame un seul job à la fois avec `claim_next_analysis`, renouvelle son lease et publie progression/résultats uniquement avec le jeton fencing courant. Lease par défaut : 600 s. Les sources sont relues comme JSON et revalidées; elles sont uniquement traitées comme texte, jamais exécutées. Les résultats ne sont publiés qu’après le scoring complet. Les erreurs renvoyées restent génériques et ne contiennent pas les détails internes. La récupération remet en file uniquement les jobs `processing` dont le lease explicite est expiré; les lignes historiques sans lease ne sont pas réenfilées automatiquement. À l’initialisation du gateway, les répertoires de jobs sans ligne SQLite sont supprimés après un délai de grâce d’une heure.
 
-La migration idempotente vers le schéma version 1 ajoute `lease_token`/`lease_expires_at` aux bases non versionnées et enregistre la version dans `schema_migrations`. Elle s’exécute uniquement lors de la construction explicite de `SqliteAnalysisGateway`; aucune ouverture implicite de DB ne se produit au démarrage Flask.
+Le worker appelle l’adaptateur d’inférence qui exige `BUGPREDICTOR_MODEL_SHA256`, un manifeste concordant et un artefact externe approuvé. Aucun modèle n’est inclus dans le dépôt; si le modèle n’est pas disponible ou vérifiable, le job échoue explicitement (`MODEL_UNAVAILABLE`) et aucun score n’est publié. Les tests du worker injectent un scorer déterministe et ne chargent ni modèle réel ni code soumis. Définissez `BUGPREDICTOR_DATABASE` et `BUGPREDICTOR_JOBS_DIR` pour faire correspondre les chemins du processus API et du worker; `BUGPREDICTOR_WORKER_POLL_SECONDS` règle l’intervalle de veille.
+
+La migration idempotente vers le schéma version 1 ajoute `lease_token`/`lease_expires_at` aux bases non versionnées et enregistre la version dans `schema_migrations`. Elle s’exécute à la construction explicite de `SqliteAnalysisGateway` ou au démarrage du worker; aucune ouverture implicite de DB ne se produit au démarrage Flask.
 
 ## BUG-27 : comparaison exploratoire et statut du modèle
 
@@ -47,7 +58,7 @@ Le fichier `backend/models/model_manifest.json` contient des métadonnées de r�
 
 Les imports ZIP sont bornés à 50 Mo compressés, 100 Mo cumulés décompressés, 5 000 entrées, 500 fichiers Python et 2 Mo par source; les chemins dangereux, liens symboliques et ratios excessifs sont rejetés sans extraction, et le modèle n’est chargé qu’une fois par archive. Les snapshots GitHub n’acceptent que HTTPS sur `github.com` ou `codeload.github.com`; chaque redirection est validée avant la requête suivante, et la connexion TLS épingle une adresse IP publiquement routable vérifiée tout en conservant le nom d’hôte pour SNI/certificat. Les lectures locales `.py` sont plafonnées avant allocation.
 
-Les tests du module d’inférence se lancent avec `python -m pytest tests/test_bug27_inference.py` depuis `backend/`. Ils couvrent l’ordre des contrôles SHA-256 avant désérialisation, l’absence de seuil de production, les limites ZIP, le chargement unique du modèle, les lectures bornées, le pinning DNS/TLS, la validation des redirections et les garde-fous du notebook. Ils utilisent un modèle factice et aucune donnée de production ou requête réseau réelle.
+Les tests du module d’inférence se lancent avec `python -m pytest tests/test_bug27_inference.py` depuis `backend/`. Ils couvrent l’ordre des contrôles SHA-256 avant désérialisation, l’absence de seuil de production, les limites ZIP, le chargement unique du modèle, les lectures bornées, le pinning DNS/TLS, la validation des redirections et les garde-fous du notebook. Ils utilisent un modèle factice et aucune donnée de production ou requête réseau réelle. Les tests du worker : `python -m pytest tests/test_worker.py`.
 
 Cette documentation ne configure ni approvisionnement réel du modèle, ni déploiement, ni staging, ni CD. Le passage en production demeure un travail distinct avec revue d’artefact, approbation indépendante, choix d’hébergement et stratégie de rollback.
 
