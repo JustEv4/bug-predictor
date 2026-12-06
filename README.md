@@ -76,3 +76,18 @@ Les tests utilisent des données factices et des répertoires temporaires; ils v
 - Le dépôt configure de l’intégration continue (CI) avec GitHub Actions; il ne configure ni déploiement, ni hébergement, ni livraison continue (CD).
 
 Voir aussi le [guide de livraison et de démonstration](docs/BUG-36-release-demo.md), l’[architecture vérifiée](docs/architecture/architecture.md) et le [contrat OpenAPI](docs/api/openapi.yaml).
+
+## Déploiement du frontend sur Vercel
+
+L’interface React/Vite peut être déployée comme projet Vercel séparé. Dans les
+paramètres Vercel, choisissez `frontend` comme répertoire racine et conservez
+la détection Vite. La commande de build est `npm run build` et le répertoire de
+sortie est `dist`. Le fichier `frontend/vercel.json` conserve les routes
+profondes de React Router après un rafraîchissement.
+
+En local, Vite relaie `/api` et `/health` vers Flask sur
+`127.0.0.1:5000`. Pour Vercel, configurez la variable d’environnement
+`VITE_API_BASE_URL` avec l’URL publique Heroku de l’API Flask, sans slash final.
+Cette valeur est une adresse publique et non un secret. Le déploiement Heroku
+devra autoriser l’origine Vercel via CORS et fournir la persistance durable et
+le worker décrits dans les prérequis de déploiement.
