@@ -153,3 +153,26 @@ def test_routes_use_gateway_only_when_explicitly_injected(tmp_path: Path, monkey
     assert github.status_code == 202
     github_id = github.get_json()["analysis_id"]
     assert gateway.get(github_id)["input_type"] == "github"
+
+
+
+def test_api_sqlite_submission_remains_queued_without_a_worker(tmp_path: Path):
+    gateway = gateway_at(tmp_path)
+    client = create_app({"TESTING": True, "ANALYSIS_GATEWAY": gateway}).test_client()
+    source = "print('inert source')\n"
+
+    submitted = client.post(
+        "/api/v1/analyses", json={"filename": "src/example.py", "source": source}
+    )
+
+    assert submitted.status_code == 202
+    analysis_id = submitted.get_json()["analysis_id"]
+    detail = client.get(f"/api/v1/analyses/{analysis_id}")
+    assert detail.status_code == 200
+    assert detail.get_json()["status"] == "queued"
+    results = client.get(f"/api/v1/analyses/{analysis_id}/results")
+    assert results.status_code == 202
+    assert results.get_json()["results"] == []
+
+    persisted = json.loads((tmp_path / "jobs" / analysis_id / "sources.json").read_text())
+    assert persisted["files"] == [{"path": "src/example.py", "content": source}]
