@@ -1,98 +1,41 @@
-# Bug Predictor — Architecture MVP (v2, dataset Defectors)
+# Bug Predictor — architecture vérifiée
 
-## 1. Objectif et périmètre
+Dernière vérification : 5 décembre 2026. Ce document décrit ce qui existe dans `main`; il ne présente pas la cible projetée comme une capacité livrée.
 
-Bug Predictor estime le risque qu'un fichier Python soit associé à des défauts, à partir du contenu du code source et d'un modèle de Machine Learning entraîné sur le dataset **Defectors: A Large Scale Python Dataset for Defect Prediction**.
+## Objectif
 
-- Dataset : https://zenodo.org/records/7708984
-- DOI : https://doi.org/10.5281/zenodo.7708984
-- Format distribué : archive ZIP contenant des données Apache Parquet.
+Bug Predictor vise à classer des fichiers Python selon leur association historique avec des défauts observés dans Defectors. Un score éventuel est un signal de tri pour une revue humaine, non une preuve qu’un bug se trouve dans le fichier. L’historique Git n’est pas analysé par le MVP décrit ici.
 
-Defectors contient environ 213 000 fichiers source Python. Les champs documentés comprennent notamment `datetime`, `commit`, `repo`, `filepath`, `content`, `methods` et `induce bug`.
+## Système actuellement livré
 
-**Périmètre du MVP :**
-- entraînement hors ligne à partir des données Defectors ;
-- construction d'une cible binaire au niveau fichier à partir des annotations ;
-- extraction de caractéristiques à partir du contenu Python ;
-- prédiction pour un nouveau fichier `.py` fourni par l'utilisateur ;
-- affichage d'une classe et d'un score lorsque le modèle le permet.
+Le frontend React/Vite présente le formulaire et la page de suivi. Le backend Flask expose le contrat HTTP et les réponses d’erreur. La validation traite le code comme du texte inerte et contrôle taille, encodage, chemin et archives selon les modules concernés. `SqliteAnalysisGateway` permet une persistance opt-in lorsque l’application de déploiement lui injecte une instance. Par défaut, `create_app` ne construit aucun gateway, ne charge aucun modèle et ne démarre aucun worker.
 
-Le MVP ne réalise pas l'analyse d'un dépôt Git complet et ne prédit pas les défauts au niveau ligne. Le résultat est une estimation statistique, pas une certitude qu'un défaut existe.
+Avec le gateway SQLite injecté, une soumission de code Python est validée et stockée puis reste en état `queued`. Les routes de suivi exposent cet état et retournent encore une liste vide. L’implémentation du gateway ne télécharge pas GitHub : la soumission d’une URL retourne `501 GITHUB_SOURCE_UNSUPPORTED`. La lecture et l’analyse d’un snapshot GitHub ne sont donc pas un parcours opérationnel.
 
-## 2. Architecture logique
+L’adaptateur `backend/src/bug_predictor_inference.py` et son garde-fou de hash ne sont pas branchés sur les routes Flask. Aucun `.joblib` n’est livré; le manifeste `backend/models/model_manifest.json` est explicitement de référence uniquement. `/api/v1/model` retourne `503` avec la configuration par défaut. Il n’y a ni prédiction active, ni seuil de production, ni déploiement ou CD.
 
-### 2.1 Entraînement hors ligne
+Le diagramme de séquence de cette implémentation est [`current_state.mmd`](current_state.mmd).
 
-1. Le module de chargement lit les fichiers Parquet de Defectors.
-2. Le validateur vérifie les colonnes et les types attendus.
-3. Le préparateur construit le label fichier à partir de `induce bug`, selon la règle documentée dans le contrat des données.
-4. Le contenu Python est transmis au pipeline d'extraction de caractéristiques.
-5. Les données sont séparées en ensembles d'entraînement, validation et test, en tenant compte des dépôts/commits pour limiter les fuites.
-6. Le prétraitement et le modèle sont ajustés uniquement sur les données d'entraînement.
-7. Les modèles sont comparés avec Precision, Recall, F1-score et ROC-AUC.
-8. Le pipeline complet (extraction, prétraitement, modèle et configuration) est sauvegardé et versionné.
+## Contrat des données
 
-### 2.2 Prédiction en ligne
+La source retenue est [Defectors, Zenodo record 7708984](https://zenodo.org/records/7708984), DOI `10.5281/zenodo.7708984`. L’audit local porte sur la famille temporelle `line_bug_prediction_splits/time`. Dans le schéma Parquet observé, la liste de lignes associées au défaut s’appelle `lines`; l’article la décrit sous `induce_bug`. La cible fichier dérivée pour train/validation est `1` lorsque `lines` est non vide et `0` lorsque la liste est vide, après exclusion de contenus nuls. Cette cible est historique et susceptible de bruit SZZ; elle n’est pas une étiquette de bug présent/futur.
 
-1. L'utilisateur importe un fichier Python `.py` depuis l'interface.
-2. L'API Flask vérifie le type, la taille et l'encodage du fichier.
-3. Le composant d'extraction calcule les mêmes caractéristiques que pendant l'entraînement.
-4. Le service de prédiction charge le pipeline sauvegardé et applique les transformations apprises.
-5. Le modèle calcule la classe et, si disponible, un score/probabilité.
-6. Le classificateur convertit le score en niveau faible, moyen ou élevé, selon des seuils validés.
-7. L'interface affiche le résultat et les éventuels avertissements.
+Le split `test` est réservé à une évaluation indépendante ultérieure. Il n’est pas permis de l’utiliser pour ajuster le prétraitement, entraîner, sélectionner le modèle ou fixer le seuil. L’audit BUG-19 signale 98 hashes de contenus exacts et 5 379 paires `(repo, filepath)` partagés entre partitions. Les informations agrégées ne suffisent pas à conclure à une fuite ni à innocenter le split. Voir le [rapport BUG-19](../../notebooks/colab-sprint-2/BUG-19_rapport_audit.md) et le [contrat de données](data_contract.md).
 
-Un fichier illisible, vide, trop volumineux ou incompatible entraîne une erreur explicite et aucune prédiction.
+## Parcours actuellement possible
 
-## 3. Architecture physique Python
+1. L’utilisateur saisit du code Python dans l’interface React; la page limite les octets UTF-8.
+2. Le client envoie JSON à `POST /api/v1/analyses`. Les règles d’import Python et ZIP sont testées dans les utilitaires, mais les imports fichier/ZIP ne sont pas reliés à ce formulaire.
+3. Sans gateway explicitement injecté, le backend répond `503`.
+4. Avec le gateway SQLite injecté, le code validé est sauvegardé comme texte inerte et la réponse est `queued`.
+5. Faute de worker, aucun traitement ne suit. La page de résultats indique l’attente; aucun score n’est produit.
 
-- `app/` : point d'entrée Flask, routes, réception des fichiers et réponses HTTP.
-- `core/` : chargement du dataset, définition des modèles et interfaces communes.
-- `data/raw/` : données Defectors originales (ne pas versionner les archives volumineuses).
-- `data/processed/` : données nettoyées et jeux préparés (ne pas versionner les fichiers volumineux).
-- `pipeline/` : entraînement, évaluation, extraction des caractéristiques et prédiction.
-- `utils/` : validation, prétraitement, métriques et fonctions communes.
-- `models/` : pipeline entraîné, paramètres et métadonnées de version.
-- `notebooks/` : exploration du dataset et expérimentations.
-- `tests/` : tests unitaires et d'intégration.
-- `docs/` : documentation, contrat des données et diagrammes.
+Le contrat et les limites par route figurent dans [`../api/openapi.yaml`](../api/openapi.yaml) et [`../../backend/README.md`](../../backend/README.md).
 
-Les archives volumineuses sont exclues de Git. Le dépôt conserve les instructions de téléchargement, la référence Zenodo, la version utilisée et les informations de licence.
+## Sécurité et périmètre
 
-## 4. Flux Machine Learning
+Le code importé ne doit jamais être exécuté. Les validations d’archive rejettent les chemins dangereux, entrées spéciales et tailles excessives sans extraire de fichiers sur le disque. Les URL GitHub subissent des contrôles réseau dans le module d’inférence, mais ces capacités ne signifient pas que le gateway API les prend en charge. Les sources et bases temporaires, les secrets et les poids du modèle ne doivent pas être ajoutés à Git.
 
-### 4.1 Entraînement
+## Architecture cible non livrée
 
-Dataset Defectors (Parquet) → validation du schéma → construction du label fichier → extraction des caractéristiques depuis `content` → séparation train/validation/test → ajustement du prétraitement sur train uniquement → entraînement et comparaison des modèles → évaluation → sauvegarde du pipeline complet.
-
-Le découpage doit éviter qu'un même commit ou des observations fortement liées se retrouvent à la fois dans l'entraînement et le test. La stratégie exacte (par dépôt, par commit ou temporelle) doit être choisie et documentée.
-
-### 4.2 Prédiction
-
-Fichier `.py` → validation → extraction des mêmes caractéristiques → chargement du pipeline sauvegardé → transformation avec les paramètres appris → prédiction/score → classification du risque → résultat associé au nom du fichier.
-
-Le pipeline d'extraction et de prétraitement utilisé à l'inférence doit être identique à celui de l'entraînement. Il ne doit jamais être réajusté sur le fichier soumis.
-
-## 5. Contrat entre composants
-
-- L'interface transmet un fichier `.py` à l'API.
-- L'API délègue la validation au module correspondant.
-- Le service de caractéristiques transforme le code en variables d'entrée selon une méthode documentée.
-- Le service de prédiction reçoit les caractéristiques validées, dans le même ordre et avec le même schéma qu'à l'entraînement.
-- Le modèle retourne une classe et, si disponible, un score/probabilité.
-- L'API associe le résultat au nom du fichier fourni.
-- Les erreurs de validation bloquent la prédiction et sont présentées clairement.
-- Les artefacts chargés doivent correspondre à la version du schéma de caractéristiques attendu.
-
-## 6. Hypothèses et décisions à confirmer
-
-- Règle candidate : `induce bug` non vide → fichier positif ; liste vide → fichier négatif. Cette règle doit être vérifiée sur les données et avec la documentation de l'article avant de figer les labels.
-- Une annotation manquante ou invalide n'est pas automatiquement considérée comme négative.
-- La représentation du code reste à choisir : métriques statiques, AST, TF-IDF, embeddings ou combinaison justifiée.
-- Les doublons et versions successives d'un même fichier doivent être examinés pour limiter les fuites.
-- Les seuils de risque seront définis à partir des résultats de validation.
-- L'entrée utilisateur du MVP est un fichier `.py`. Le dataset Parquet est utilisé pour l'entraînement, pas nécessairement par l'utilisateur final.
-
-## 7. Référence
-
-Defectors — https://zenodo.org/records/7708984
+Une future version opérationnelle nécessitera une source de données approuvée et une décision de revue BUG-25/BUG-26, une évaluation indépendante une fois le protocole gelé, un modèle avec approvisionnement et SHA-256 approuvés, un worker qui traite les jobs avec leases, l’intégration API–inférence–résultats–UI, puis un environnement d’hébergement avec persistance durable, contrôle d’accès et rollback. Ces étapes restent des tâches distinctes; leur existence n’est pas implicite dans le diagramme de l’état actuel.

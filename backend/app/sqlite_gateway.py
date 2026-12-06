@@ -17,7 +17,7 @@ from app.persistence import (
     reconcile_orphaned_job_directories,
     utc_now,
 )
-from app.validation import InputError, decode_python_source
+from app.validation import InputError, decode_python_source, import_github_repository
 
 
 class SqliteAnalysisGateway:
@@ -32,17 +32,20 @@ class SqliteAnalysisGateway:
 
     def submit(self, payload: dict[str, Any]) -> dict[str, Any]:
         if "github_url" in payload:
-            raise APIError(
-                "GITHUB_SOURCE_UNSUPPORTED",
-                "Le gateway SQLite ne télécharge pas les dépôts GitHub; aucune analyse n’a été mise en file.",
-                501,
-            )
-        try:
-            source = decode_python_source(payload.get("filename"), payload.get("source").encode("utf-8"))
-        except (AttributeError, TypeError, InputError) as exc:
-            raise APIError(
-                "INVALID_ANALYSIS_REQUEST", "Le gateway attend un fichier Python UTF-8 déjà validé.", 400
-            ) from exc
+            try:
+                sources = import_github_repository(payload["github_url"])
+            except InputError as exc:
+                raise APIError(exc.code, str(exc), exc.status) from exc
+            input_type = "github"
+        else:
+            try:
+                source = decode_python_source(payload.get("filename"), payload.get("source").encode("utf-8"))
+            except (AttributeError, TypeError, InputError) as exc:
+                raise APIError(
+                    "INVALID_ANALYSIS_REQUEST", "Le gateway attend un fichier Python UTF-8 déjà validé.", 400
+                ) from exc
+            sources = [source]
+            input_type = "source"
         analysis_id = str(uuid.uuid4())
         job_dir = self.jobs_dir / analysis_id
         temporary = self.jobs_dir / f".{analysis_id}.{uuid.uuid4().hex}.tmp"
@@ -54,7 +57,10 @@ class SqliteAnalysisGateway:
             file_path = temporary / "sources.json"
             with file_path.open("x", encoding="utf-8") as stream:
                 json.dump(
-                    {"version": 1, "files": [{"path": source.path, "content": source.content}]},
+                    {
+                        "version": 1,
+                        "files": [{"path": item.path, "content": item.content} for item in sources],
+                    },
                     stream,
                     ensure_ascii=False,
                 )
@@ -66,7 +72,7 @@ class SqliteAnalysisGateway:
             db.execute(
                 "INSERT INTO analyses(id,status,input_type,created_at,updated_at,file_count) "
                 "VALUES(?,?,?,?,?,?)",
-                (analysis_id, "queued", "source", now, now, 1),
+                (analysis_id, "queued", input_type, now, now, len(sources)),
             )
             db.execute("COMMIT")
         except Exception:
@@ -80,7 +86,7 @@ class SqliteAnalysisGateway:
         return {
             "analysis_id": analysis_id,
             "status": "queued",
-            "file_count": 1,
+            "file_count": len(sources),
             "message": "Analyse acceptée et enregistrée dans la file.",
         }
 
