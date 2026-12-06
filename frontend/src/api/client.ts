@@ -30,12 +30,14 @@ export class ApiError extends Error {
   }
 }
 
+const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
     const headers = new Headers(init?.headers);
     headers.set('Accept', 'application/json');
-    response = await fetch(path, { ...init, headers });
+    response = await fetch(`${apiBaseUrl}${path}`, { ...init, headers });
   } catch {
     throw new ApiError(0, 'NETWORK_ERROR', 'Impossible de joindre l’API. Vérifiez que le backend Flask est lancé.');
   }
