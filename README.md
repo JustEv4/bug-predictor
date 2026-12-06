@@ -1,58 +1,78 @@
 # Bug Predictor
 
-Bug Predictor vise à classer les fichiers Python selon leur association historique avec des défauts. Le résultat attendu est une aide au tri et à la revue humaine, pas la preuve qu’un fichier contient déjà un bug.
+**Bug Predictor** est un prototype d’aide à la revue de code Python. Son objectif est de classer les fichiers selon les motifs associés à des défauts historiques, afin d’aider une personne à décider quels fichiers relire en priorité.
 
-## État actuel
+Un score élevé ne prouve pas qu’un fichier contient un bug, et un score faible ne prouve pas le contraire. Le modèle vise une association statistique au niveau du fichier — pas la détection certaine d’un défaut actuel ou futur, ni sa localisation dans le code.
 
-Le dépôt contient une interface React/Vite, un contrat d’API Flask, la validation sécurisée de sources inertes, un gateway SQLite opt-in et un adaptateur d’inférence non raccordé. Aucun worker ne traite les analyses; sans gateway injecté l’API d’analyse répond `503`, et avec le gateway SQLite les jobs restent `queued`. GitHub via le gateway retourne `501 GITHUB_SOURCE_UNSUPPORTED`. Aucun modèle approuvé, seuil de production, déploiement ou CD n’est livré.
+## Comment le projet est conçu pour fonctionner
 
-Consultez le [guide de livraison et de démonstration BUG-36](docs/BUG-36-release-demo.md) pour les instructions exactes, la provenance de Defectors, le parcours montrable et les limites. Le [diagramme de séquence de l’architecture actuelle](docs/architecture/current_state.mmd) sépare les composants livrés de ceux qui manquent. Les [documents d’architecture](docs/architecture/architecture.md) et le [contrat de données](docs/architecture/data_contract.md) ont été alignés sur les observations du dépôt et du rapport BUG-19.
+1. **Données historiques.** L’expérimentation utilise le dataset [Defectors v2 — Zenodo 7708984](https://zenodo.org/records/7708984). Dans les partitions temporelles auditées, la cible fichier `file_defective` est dérivée des annotations de lignes : `lines` non vide signifie une association historique positive. Les labels peuvent être bruités et ne décrivent pas nécessairement un bug présent dans la version soumise.
+2. **Préparation et apprentissage hors ligne.** Les notebooks Colab préparent et auditent les données, puis expérimentent des représentations du code et des modèles. Le choix d’un modèle ou d’un seuil doit reposer sur l’entraînement et la validation; le jeu `test` doit rester réservé à l’évaluation indépendante après gel du protocole.
+3. **Analyse envisagée.** L’interface propose de coller un fichier Python ou de fournir l’URL d’un dépôt GitHub public. Le backend doit valider l’entrée, l’envoyer à un worker, appliquer le pipeline entraîné et retourner un classement de fichiers.
+4. **Lecture humaine.** Le classement est un signal de tri expérimental. Il ne remplace ni la revue du code ni les tests du projet.
 
-## Vérifications locales
+Les archives de données et les poids du modèle ne sont pas versionnés dans Git. Les détails de provenance, du schéma observé et des limites du label sont dans le [contrat de données](docs/architecture/data_contract.md).
 
-Prérequis : Python 3.11+ pour le backend et Node.js `^20.19.0` ou `>=22.12.0` pour le frontend.
+## Ce qui fonctionne réellement aujourd’hui
 
-Backend, depuis `backend/` :
+Le dépôt contient une interface React/Vite, une API Flask, la validation de code source inerte, les contrats de requête/résultat et un gateway SQLite opt-in. L’interface présente les modes code Python et dépôt GitHub public; le code soumis n’est pas exécuté.
+
+**Le parcours ne produit pas encore de prédiction de bout en bout.** Par défaut, l’API démarre sans gateway d’analyse : la santé répond, mais le statut du modèle et la soumission d’analyse répondent `503`. Si une application de développement injecte le gateway SQLite, un fichier Python peut être enregistré et placé en `queued`; aucun worker n’est démarré par `backend/run.py`, donc aucun score n’est calculé. Le gateway SQLite ne prend pas en charge GitHub (`501 GITHUB_SOURCE_UNSUPPORTED`). L’import ZIP existe dans des utilitaires, mais n’est pas raccordé au formulaire/API.
+
+Des artefacts et rapports expérimentaux sont conservés hors du dépôt. Le manifeste consulté les marque comme références non approuvées pour la production; les résultats rapportés restent provisoires et ne constituent pas une performance indépendante approuvée. Aucun modèle ou seuil de production n’est chargé par l’application.
+
+## Démarrer l’interface et l’API en local
+
+Prérequis : Python 3.11 ou plus récent, et Node.js `^20.19.0` ou `>=22.12.0`.
+
+Dans un premier terminal, lancer l’API :
 
 ```bash
+cd backend
 python -m venv .venv
 . .venv/bin/activate
 python -m pip install -e '.[test]'
 python run.py
 ```
 
-Frontend, dans un second terminal, depuis `frontend/` :
+Dans un second terminal, à la racine du dépôt, lancer l’interface :
 
 ```bash
+cd frontend
 npm ci
 npm run dev
 ```
 
-Vite relaie les routes `/api` et `/health` vers `127.0.0.1:5000`. La commande démarre l’interface et l’API, pas un worker ni une analyse fonctionnelle. Avec la configuration par défaut, `/health` répond `200`; `/api/v1/model` et la soumission d’analyse indiquent que le service n’est pas configuré.
+Ouvrez l’adresse affichée par Vite (par défaut `http://127.0.0.1:5173`). Vite relaie `/api` et `/health` vers Flask sur `http://127.0.0.1:5000`. Vérifiez la disponibilité de l’API avec :
 
-Tests backend et qualité, depuis la racine :
+```bash
+curl http://127.0.0.1:5000/health
+```
+
+Ces commandes démarrent l’interface et l’API de développement seulement : **elles ne démarrent ni worker ni modèle**. En configuration standard, une soumission n’aboutit donc pas à un classement; l’indisponibilité est signalée explicitement plutôt que remplacée par un score fictif.
+
+## Lancer les vérifications
+
+Depuis la racine du dépôt :
 
 ```bash
 python -m pip install -e './backend[test]'
 python -m pytest -q backend/tests
 python -m ruff check backend
-```
-
-Tests frontend et build :
-
-```bash
 npm ci --prefix frontend
 npm --prefix frontend test
 npm --prefix frontend run typecheck
 npm --prefix frontend run build
 ```
 
-## Données et résultats
+Les tests utilisent des données factices et des répertoires temporaires; ils vérifient notamment les contrats d’API, la validation, la persistance de soumissions en attente et l’interface. Ils ne démontrent pas qu’un modèle réel est servi ni qu’une prédiction complète fonctionne.
 
-Le dataset est [Defectors, Zenodo record 7708984](https://zenodo.org/records/7708984), DOI `10.5281/zenodo.7708984`. Le rapport BUG-19 porte seulement sur la famille temporelle auditée; il décrit le schéma `lines`, les limites du label dérivé et des recouvrements restant à examiner. Le split test demeure réservé et aucune performance indépendante finale n’est approuvée. L’endpoint `/api/v1/evaluation` expose des résultats rapportés provisoires, il ne recalcule pas de métriques.
+## Limites et interprétation
 
-## CI et déploiement
+- Le MVP cible des fichiers Python individuels ou un snapshot public de la branche par défaut; il n’analyse pas l’historique Git et ne prend pas en charge les dépôts privés.
+- Les annotations de Defectors sont des labels historiques dérivés au niveau fichier, potentiellement bruités. Le modèle ne repère pas la ligne fautive.
+- Les partitions et les recouvrements rapportés doivent faire l’objet de la revue prévue. N’utilisez pas `test` pour entraîner, régler, sélectionner un modèle ou choisir un seuil.
+- Une intégration runtime exige un artefact de confiance dont le SHA-256 est approuvé depuis une source distincte, un worker, une évaluation indépendante et des tests de bout en bout. Ne chargez jamais un fichier `joblib`/pickle dont la provenance et l’empreinte ne sont pas vérifiées.
+- Le dépôt configure de l’intégration continue (CI) avec GitHub Actions; il ne configure ni déploiement, ni hébergement, ni livraison continue (CD).
 
-`.github/workflows/ci.yml` exécute les tests backend, Ruff, la compilation Python, les tests/typecheck/build frontend sur push de branches et PR vers `main`. Il s’agit de CI uniquement : aucun déploiement, staging ou CD n’est configuré. La protection de `main` exige revue indépendante, checks réussis et conversations résolues.
-
-Un déploiement fonctionnel nécessitera encore la réconciliation des revues BUG-25/BUG-26, l’approbation de l’artefact modèle, l’intégration du worker et de l’inférence, une évaluation indépendante après gel du protocole, puis des décisions d’hébergement, de stockage durable, de sécurité et de rollback. Ne commitez jamais de datasets volumineux, modèles binaires, bases locales, secrets ou fichiers `.env`.
+Voir aussi le [guide de livraison et de démonstration](docs/BUG-36-release-demo.md), l’[architecture vérifiée](docs/architecture/architecture.md) et le [contrat OpenAPI](docs/api/openapi.yaml).
