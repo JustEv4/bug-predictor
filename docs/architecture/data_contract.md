@@ -1,112 +1,53 @@
-# Bug Predictor — Contrat des données (v2, dataset Defectors)
+# Bug Predictor — contrat des données vérifié
 
-## 1. Source et unité d'analyse
+Dernière vérification documentaire : 5 décembre 2026. Ce document distingue les champs décrits dans l’article de ceux observés dans les fichiers Parquet effectivement audités.
 
-**Dataset :** Defectors: A Large Scale Python Dataset for Defect Prediction  
-**Zenodo :** https://zenodo.org/records/7708984  
-**DOI :** 10.5281/zenodo.7708984  
-**Format :** archive ZIP contenant des données au format Apache Parquet et des fichiers YAML complémentaires.
+## Source et périmètre examiné
 
-Defectors permet des travaux de prédiction au niveau ligne et Just-In-Time. Pour notre MVP, l'équipe retient la **prédiction au niveau fichier Python**. L'unité d'analyse exacte doit être vérifiée dans les fichiers Parquet : une observation est associée à un fichier/contenu et à un contexte de commit.
+**Dataset :** Defectors, [Zenodo record 7708984](https://zenodo.org/records/7708984), DOI `10.5281/zenodo.7708984`.
 
-## 2. Champs documentés
+La fiche Zenodo consultée donne la date de publication 2023-01-26, indique `CC BY 4.0` pour le record et publie le MD5 `7d6bab4dd3f12ecd76b8d8a8bc785b13` pour `defectors.zip` (2 223 303 371 octets). Le record contient également les archives et YAML de commits induisant des bugs et les liens de dépôts. Vérifier les licences amont des projets avant redistribution de code source; la licence du record ne tranche pas automatiquement les licences des dépôts d’origine.
 
-Les champs ci-dessous sont décrits dans la documentation de Defectors. Vérifier les noms et types réels dans les fichiers téléchargés avant d'implémenter le chargeur.
+Le rapport BUG-19 examine uniquement `line_bug_prediction_splits/time/{train,val,test}.parquet.gzip`. Il n’a pas audité toutes les familles ni toutes les archives du record. Les sorties viennent des notebooks Colab remis le 25 novembre 2026; l’extraction exhaustive et la chaîne de labellisation n’ont pas été rejouées dans ce dépôt.
 
-| Champ       | Type documenté | Signification                                           | Rôle envisagé                      |
-|-------------|----------------|--------------------------------------------------------------------|-------------------------|
-| `datetime`  | DateTime     | Date/heure du committeur avec fuseau horaire                         |   Métadonnée temporelle |
-| `commit`    | chaîne       | Hash du commit                                      | Identifiant / regroupement pour le split |
-| `repo`      | chaîne       | Nom du dépôt/projet                                  | Métadonnée / regroupement pour le split |
-| `filepath`  | chaîne       | Chemin du fichier modifié                                             | Identifiant du fichier |
-| `content`   | chaîne       | Diff pour JIT ; contenu du fichier après commit pour la prédiction fichier | Entrée principale |
-| `methods`   | liste de chaînes | Méthodes du fichier concernées par le commit | Métadonnée ou caractéristique expérimentale |
-| `induce bug`| liste d'entiers | Numéros des lignes associées au code défectueux | Source candidate du label fichier |
+## Schéma observé dans la famille temporelle
 
-`induce bug` est une annotation au niveau ligne, pas une colonne binaire prête à l'emploi. La règle de conversion en label fichier doit être définie et vérifiée.
+| Champ | Type observé | Usage dans l’audit |
+|---|---|---|
+| `datetime` | timestamp UTC, microsecondes | Métadonnée temporelle |
+| `commit` | chaîne | Traçage / regroupement, pas caractéristique |
+| `repo` | chaîne | Traçage / regroupement, pas caractéristique |
+| `filepath` | chaîne | Identifiant de fichier, pas caractéristique |
+| `content` | binaire | Contenu décodé en UTF-8 avec remplacement des octets invalides |
+| `methods` | liste de chaînes | Méthodes associées à l’observation |
+| `lines` | liste d’entiers `int64` | Lignes annotées comme associées au défaut dans les Parquet audités |
+| `__index_level_0__` | entier `int64` | Index sérialisé |
 
-## 3. Deux schémas d'utilisation
+L’article Defectors appelle la liste de numéros de lignes `induce_bug`; le schéma observé des trois Parquet la nomme `lines`. Ne pas supposer qu’un champ littéral `induce_bug` est présent dans ces fichiers.
 
-### 3.1 Données d'entraînement
+## Cible dérivée employée pour les exports train/validation
 
-Le jeu d'entraînement est construit à partir de Defectors :
-- `content` sert à extraire les caractéristiques du code ;
-- `induce bug` sert à construire la cible fichier ;
-- `repo`, `commit`, `filepath` et `datetime` servent au traçage et à l'organisation du découpage ;
-- `methods` peut être conservé comme information complémentaire. Son usage comme variable d'entrée doit être justifié et reproductible à l'inférence.
+Dans le notebook 03 fourni, pour les observations dont `content` est disponible, `file_defective = 1` si `lines` n’est pas vide et `0` si `lines` est vide. Les contenus nuls sont écartés. Cette cible binaire est dérivée d’annotations historiques de lignes; les auteurs de Defectors utilisent une chaîne d’identification de commits induisant des bugs (notamment de type SZZ) avec filtres. L’audit BUG-19 n’a pas rejoué cette chaîne pour chaque commit. Les labels peuvent donc être bruités et ne signifient pas qu’un bug est actuellement présent dans le fichier.
 
-**Règle candidate à valider :**
-- liste `induce bug` non vide → label positif (défectueux) ;
-- liste `induce bug` vide → label négatif (non défectueux) ;
-- valeur manquante, invalide ou ambiguë → observation à examiner/exclure, pas automatiquement négative.
+Les exports consignés sont train préparé : 182 680 contenus non nuls; validation préparée : 9 768 contenus non nuls. Le notebook 03 n’a pas exporté le split test. Ces comptes sont des sorties du rapport d’audit fourni, et non une nouvelle exécution du notebook dans ce dépôt.
 
-Cette règle doit être confrontée à la documentation de l'article et à des exemples réels avant de figer les labels.
+## Règles d’évaluation et limites observées
 
-### 3.2 Données de prédiction
+Les métadonnées `repo`, `commit`, `filepath` et `datetime` sont conservées pour traçage et découpage, non comme caractéristiques utilisées par la préparation rapportée. Le prétraitement ou le modèle ne doit pas être choisi avec le test. Le test demeure verrouillé jusqu’à ce que le protocole, le modèle et un éventuel seuil soient gelés et qu’une évaluation indépendante soit organisée.
 
-Pour le MVP, l'utilisateur fournit un fichier source Python `.py` :
-- son contenu est lu et validé ;
-- les mêmes caractéristiques que pendant l'entraînement sont extraites ;
-- aucun `induce bug` ni label n'est requis ;
-- le nom du fichier est conservé pour rattacher le résultat à l'entrée.
+Le rapport BUG-19 observe 98 hashes de contenu exacts partagés entre partitions et 5 379 paires uniques `(repo, filepath)` présentes dans plusieurs partitions. Les couples dépôt-chemin peuvent correspondre à des versions successives dans un split temporel. Le rapport agrégé ne fournit pas les labels/commits/dates nécessaires pour conclure si les recouvrements exacts affectent l’évaluation. BUG-25/BUG-26 contiennent par ailleurs des états de revue incompatibles, qui doivent être réconciliés avant les revendications de performance.
 
-Le dataset Parquet sert à l'entraînement et à l'évaluation. L'utilisateur final n'a pas à fournir un Parquet pour chaque prédiction.
+En conséquence, il n’existe pas encore de performance finale approuvée. Ne publiez aucun chiffre comme mesure indépendante et ne qualifiez pas le split de propre ou contaminé sur la seule base des agrégats disponibles.
 
-## 4. Construction des caractéristiques
+## Entrées de prédiction prévues et capacité effective
 
-Le champ `content` contient le contenu du fichier pour la prédiction au niveau fichier. L'équipe doit choisir et documenter une représentation :
-- métriques statiques calculées à partir du code ;
-- caractéristiques syntaxiques extraites avec l'AST Python ;
-- représentation textuelle (par exemple TF-IDF) ;
-- embeddings de code ;
-- ou combinaison justifiée.
+L’interface et le contrat API visent des sources Python. La route d’analyse accepte un objet JSON `{ "filename": "x.py", "source": "..." }`; le contrat initial définit aussi une forme `github_url`, mais le gateway SQLite retourne actuellement `501 GITHUB_SOURCE_UNSUPPORTED`. Aucun upload ZIP via l’API n’est livré. Quel que soit le format, le code est du texte inerte et ne doit pas être exécuté.
 
-Le code d'extraction, le vocabulaire, les encodeurs, les paramètres de normalisation et le modèle doivent être identiques entre entraînement et prédiction et sauvegardés dans un pipeline reproductible.
+L’adaptateur d’inférence n’est pas connecté à Flask et aucun artefact `.joblib` approuvé n’est livré. La sortie au niveau fichier (score expérimental) reste une cible de conception; le score ne doit pas être appelé probabilité calibrée. Il ne faut pas exposer classe/threshold de production avant validation indépendante.
 
-Par défaut, `repo`, `commit`, `filepath` et `datetime` ne sont pas des variables prédictives : ils peuvent créer des raccourcis ou des fuites. Leur utilisation éventuelle doit être justifiée. Ils restent utiles pour le traçage et le découpage.
+## Références du projet
 
-## 5. Règles de validation
-
-1. Les fichiers Parquet doivent être lisibles et conformes au schéma attendu.
-2. `content` et `induce bug` doivent être présents pour construire le jeu d'entraînement.
-3. Les types doivent correspondre aux types documentés ; les valeurs non conformes sont signalées.
-4. Les contenus Python vides ou illisibles sont exclus ou traités selon une règle documentée.
-5. Les valeurs manquantes de `induce bug` ne sont pas assimilées automatiquement à une liste vide.
-6. Les doublons et versions successives d'un même fichier doivent être examinés.
-7. Le jeu de test ne sert pas à ajuster les transformations, choisir les variables ou régler les seuils.
-8. Un fichier `.py` soumis en prédiction doit être lisible, non vide et respecter les limites de taille définies.
-9. Un fichier invalide ne produit aucune prédiction.
-
-## 6. Découpage et prévention des fuites
-
-Un même dépôt, commit ou fichier peut apparaître dans plusieurs observations. Un découpage aléatoire ligne par ligne peut donc produire des performances artificiellement optimistes.
-
-L'équipe doit identifier les relations entre observations, choisir un split groupé (par dépôt/commit) ou temporel adapté à l'objectif, vérifier l'absence de groupes interdits entre train et test et ajuster le prétraitement uniquement sur train. La stratégie et ses limites doivent être documentées.
-
-## 7. Sortie de prédiction
-
-Pour chaque fichier :
-- nom du fichier ;
-- classe prédite (défectueux / non défectueux), si disponible ;
-- score/probabilité estimée, si disponible ;
-- niveau de risque faible/moyen/élevé, uniquement après validation et justification des seuils.
-
-Le score est une estimation statistique, pas une certitude qu'un défaut existe.
-
-## 8. Cohérence entraînement / prédiction
-
-Le même code d'extraction, le même schéma, le même ordre de variables et les mêmes transformations doivent être utilisés dans les deux phases. Les transformations sont ajustées uniquement sur train, sauvegardées avec le modèle, puis réutilisées sans réapprentissage en prédiction.
-
-## 9. Informations à compléter après exploration
-
-- Version exacte du dataset et date de téléchargement :
-- Noms des fichiers Parquet utilisés :
-- Schéma réel vérifié (colonnes et types) :
-- Règle définitive de construction du label fichier :
-- Traitement des annotations manquantes :
-- Méthode d'extraction des caractéristiques :
-- Variables effectivement retenues :
-- Stratégie train/validation/test et regroupement :
-- Traitement des doublons et versions successives :
-- Métriques et seuils de décision :
-- Licence et conditions de réutilisation vérifiées sur Zenodo :
+- [Rapport BUG-19 — qualité et recouvrements](../../notebooks/colab-sprint-2/BUG-19_rapport_audit.md)
+- [Article Defectors — schéma, construction et limites](https://arxiv.org/html/2303.04738v4)
+- [Zenodo — fichiers, licence déclarée et checksums](https://zenodo.org/records/7708984)
+- [Guide d’état de livraison BUG-36](../BUG-36-release-demo.md)
