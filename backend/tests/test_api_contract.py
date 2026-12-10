@@ -69,6 +69,18 @@ def test_health_has_server_owned_request_id(client):
     assert payload["request_id"] != "caller-controlled"
 
 
+def test_cors_is_limited_to_configured_origins(monkeypatch):
+    monkeypatch.setenv("BUGPREDICTOR_CORS_ORIGINS", "https://frontend.example, https://www.example")
+    client = create_app({"TESTING": True}).test_client()
+
+    allowed = client.get("/health", headers={"Origin": "https://frontend.example"})
+    assert allowed.headers["Access-Control-Allow-Origin"] == "https://frontend.example"
+    assert allowed.headers["Access-Control-Allow-Methods"] == "GET, POST, DELETE, OPTIONS"
+
+    denied = client.get("/health", headers={"Origin": "https://evil.example"})
+    assert "Access-Control-Allow-Origin" not in denied.headers
+
+
 def test_http_errors_use_the_same_json_envelope(client):
     missing = client.get("/not-a-route")
     assert missing.status_code == 404

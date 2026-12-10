@@ -62,6 +62,27 @@ Les tests du module d’inférence se lancent avec `python -m pytest tests/test_
 
 Cette documentation ne configure ni approvisionnement réel du modèle, ni déploiement, ni staging, ni CD. Le passage en production demeure un travail distinct avec revue d’artefact, approbation indépendante, choix d’hébergement et stratégie de rollback.
 
+## Déploiement Heroku du web dyno
+
+Le dépôt contient un `Procfile` à la racine et un `requirements.txt` de production pour
+Heroku. Le processus web lance `gunicorn` depuis `backend/` et expose `run:app` sur le
+port fourni par `$PORT`. Configurez au minimum :
+
+```text
+BUGPREDICTOR_CORS_ORIGINS=https://<frontend-vercel>.vercel.app
+```
+
+La variable accepte une liste d’origines séparées par des virgules; aucune origine n’est
+autorisée par défaut. Le frontend Vercel doit utiliser la même URL publique Heroku dans
+`VITE_API_BASE_URL`.
+
+Le déploiement web est volontairement sans état : le dyno Heroku ne doit pas être utilisé
+pour conserver SQLite, les fichiers de jobs ou un artefact `.joblib`. Sans injection
+explicite d’un gateway, les routes d’analyse répondent honnêtement `503`; sans worker et
+modèle approvisionné séparément, aucune prédiction n’est produite. Pour une analyse
+persistante, prévoir une base PostgreSQL, un stockage durable des jobs, un worker séparé et
+un artefact ML vérifié avant d’activer ces composants.
+
 ### Limites et sécurité des imports (BUG-31 / BUG-35)
 
 Les entrées sont traitées comme du texte inerte : aucun code Python importé n’est exécuté et les sources ne doivent jamais être écrites dans les journaux. Les limites par défaut de `ImportLimits` sont : 2 000 000 octets par fichier `.py`, 100 000 000 octets cumulés pour les fichiers Python, 500 fichiers Python par soumission, chemins relatifs de 240 caractères au maximum, et 50 000 000 octets pour l’archive ZIP compressée. Une archive est aussi limitée à 5 000 entrées, 100 000 000 octets décompressés au total, 2 000 000 octets par source et un ratio de compression maximal de 200. L’API Flask limite le corps HTTP à 51 000 000 octets; une soumission JSON individuelle de code est limitée à 2 000 000 octets. Les ZIP sont inspectés en mémoire, sans extraction sur le système de fichiers; les chemins de traversal/absolus, doublons ambigus, liens symboliques, fichiers spéciaux, archives chiffrées, fichiers hors limites et archives invalides sont rejetés.
