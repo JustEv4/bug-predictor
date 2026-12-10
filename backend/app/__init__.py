@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import os
 import uuid
 from typing import Any
 
-from flask import Flask, g, jsonify
+from flask import Flask, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from app.api import api
@@ -18,6 +19,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     if test_config:
         app.config.update(test_config)
 
+    configured_origins = os.environ.get("BUGPREDICTOR_CORS_ORIGINS", "")
+    app.config["CORS_ORIGINS"] = {
+        origin.strip() for origin in configured_origins.split(",") if origin.strip()
+    }
+
     # Optional adapters are injected by later integration tickets. The API contract
     # remains testable without pretending that persistence or inference is available.
     app.extensions["analysis_gateway"] = app.config.get("ANALYSIS_GATEWAY")
@@ -31,6 +37,12 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
 
     @app.after_request
     def attach_request_id(response):
+        origin = request.headers.get("Origin")
+        if origin and origin in app.config["CORS_ORIGINS"]:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Headers"] = "Content-Type, Accept"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
+            response.headers["Vary"] = "Origin"
         request_id = getattr(g, "request_id", None)
         if request_id:
             response.headers["X-Request-ID"] = request_id
