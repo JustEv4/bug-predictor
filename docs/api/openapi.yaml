@@ -78,8 +78,9 @@ paths:
     post:
       summary: Soumettre une analyse asynchrone
       description: >-
-        Contrat JSON initial : source et filename, ou github_url. Import sécurisé,
-        persistance et exécution du travail sont livrés dans des tickets distincts.
+        Accepte du JSON contenant source et filename ou github_url, ou un formulaire
+        multipart avec une archive ZIP. Les ZIP sont inspectés en mémoire; seuls les
+        fichiers Python admissibles sont transmis comme texte inerte et jamais exécutés.
       requestBody:
         required: true
         content:
@@ -105,6 +106,15 @@ paths:
                       maxLength: 2048
                       pattern: '^https://(www\.)?github\.com/[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9][A-Za-z0-9._-]{0,99}(?:\.git)?/?$'
                       description: Dépôt public GitHub, HTTPS, sans port personnalisé, identifiants ni query.
+          multipart/form-data:
+            schema:
+              type: object
+              required: [archive]
+              properties:
+                archive:
+                  type: string
+                  format: binary
+                  description: Archive ZIP de 50 Mo maximum; seuls les fichiers Python UTF-8 admissibles sont retenus.
       responses:
         '202':
           description: Requête acceptée par un service d’analyse configuré
@@ -121,7 +131,7 @@ paths:
                   message: { type: string }
         '400': { $ref: '#/components/responses/BadRequest' }
         '413':
-          description: Code source trop volumineux
+          description: Code source ou archive trop volumineux
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorEnvelope' }

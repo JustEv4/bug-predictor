@@ -14,4 +14,5 @@ class Config:
     )
     MANIFEST_PATH = Path(os.environ.get("BUGPREDICTOR_MANIFEST_PATH", BACKEND_DIR / "models" / "model_manifest.json"))
     MAX_SOURCE_BYTES = 2_000_000
+    MAX_ARCHIVE_BYTES = 50_000_000
     MAX_CONTENT_LENGTH = 51_000_000

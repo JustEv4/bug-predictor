@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import zipfile
 from uuid import UUID
 
 import pytest
@@ -9,12 +11,16 @@ from app.errors import APIError
 
 
 class FakeGateway:
+    def __init__(self):
+        self.submissions = []
+
     def submit(self, payload):
-        assert "filename" in payload or "github_url" in payload
+        assert "filename" in payload or "github_url" in payload or "sources" in payload
+        self.submissions.append(payload)
         return {
             "analysis_id": "5bd3f64c-e7ca-4e62-8cc7-c0206d0b63b9",
             "status": "queued",
-            "file_count": 1,
+            "file_count": len(payload["sources"]) if "sources" in payload else 1,
             "message": "Analyse acceptée.",
         }
 
@@ -109,6 +115,71 @@ def test_valid_public_github_repository_url_is_accepted(client):
     response = client.post("/api/v1/analyses", json={"github_url": "https://github.com/example/project"})
     assert response.status_code == 202
     assert_request_id(response)
+
+
+def zip_payload(entries):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, content in entries:
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def test_zip_upload_extracts_only_validated_python_text_for_gateway():
+    gateway = FakeGateway()
+    client = create_app({"TESTING": True, "ANALYSIS_GATEWAY": gateway}).test_client()
+    archive = zip_payload([("project/src/main.py", "print('safe text')\n"), ("README.md", "ignored")])
+
+    response = client.post(
+        "/api/v1/analyses",
+        data={"archive": (io.BytesIO(archive), "project.zip")},
+        content_type="multipart/form-data",
+    )
+
+    payload = assert_request_id(response)
+    assert response.status_code == 202
+    assert payload["file_count"] == 1
+    assert gateway.submissions == [
+        {
+            "input_type": "zip",
+            "sources": [{"path": "project/src/main.py", "content": "print('safe text')\n"}],
+        }
+    ]
+
+
+def test_zip_upload_rejects_non_zip_filename_and_invalid_archive():
+    client = create_app({"TESTING": True, "ANALYSIS_GATEWAY": FakeGateway()}).test_client()
+    wrong_extension = client.post(
+        "/api/v1/analyses",
+        data={"archive": (io.BytesIO(b"not a zip"), "project.py")},
+        content_type="multipart/form-data",
+    )
+    assert wrong_extension.status_code == 400
+    assert assert_request_id(wrong_extension)["error"]["code"] == "INVALID_ARCHIVE_UPLOAD"
+
+    invalid_archive = client.post(
+        "/api/v1/analyses",
+        data={"archive": (io.BytesIO(b"not a zip"), "project.zip")},
+        content_type="multipart/form-data",
+    )
+    assert invalid_archive.status_code == 400
+    assert assert_request_id(invalid_archive)["error"]["code"] == "INVALID_ZIP"
+
+
+def test_zip_upload_enforces_configured_archive_size_limit():
+    archive = zip_payload([("main.py", "pass\n")])
+    client = create_app(
+        {"TESTING": True, "ANALYSIS_GATEWAY": FakeGateway(), "MAX_ARCHIVE_BYTES": len(archive) - 1}
+    ).test_client()
+
+    response = client.post(
+        "/api/v1/analyses",
+        data={"archive": (io.BytesIO(archive), "project.zip")},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 413
+    assert assert_request_id(response)["error"]["code"] == "ARCHIVE_TOO_LARGE"
 
 
 @pytest.mark.parametrize(

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import sqlite3
+import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -34,6 +36,30 @@ def test_submit_atomically_preserves_validated_inert_source(tmp_path: Path):
     assert stored == {"version": 1, "files": [{"path": "src/example.py", "content": "print('inert')\n"}]}
     assert gateway.get(accepted["analysis_id"])["file_count"] == 1
     assert not list((tmp_path / "jobs").glob("*.tmp"))
+
+
+def test_zip_sources_are_persisted_as_an_inert_multi_file_analysis(tmp_path: Path):
+    gateway = gateway_at(tmp_path)
+
+    accepted = gateway.submit(
+        {
+            "input_type": "zip",
+            "sources": [
+                {"path": "project/main.py", "content": "pass\n"},
+                {"path": "project/tests/test_main.py", "content": "assert True\n"},
+            ],
+        }
+    )
+
+    record = gateway.get(accepted["analysis_id"])
+    stored = json.loads((tmp_path / "jobs" / accepted["analysis_id"] / "sources.json").read_text())
+    assert accepted["file_count"] == 2
+    assert record["file_count"] == 2
+    assert record["input_type"] == "zip"
+    assert stored["files"] == [
+        {"path": "project/main.py", "content": "pass\n"},
+        {"path": "project/tests/test_main.py", "content": "assert True\n"},
+    ]
 
 
 def test_github_snapshot_is_stored_as_normalized_inert_sources(tmp_path: Path, monkeypatch):
@@ -176,3 +202,31 @@ def test_api_sqlite_submission_remains_queued_without_a_worker(tmp_path: Path):
 
     persisted = json.loads((tmp_path / "jobs" / analysis_id / "sources.json").read_text())
     assert persisted["files"] == [{"path": "src/example.py", "content": source}]
+
+
+def test_api_accepts_zip_and_persists_all_python_files(tmp_path: Path):
+    gateway = gateway_at(tmp_path)
+    client = create_app({"TESTING": True, "ANALYSIS_GATEWAY": gateway}).test_client()
+    archive_bytes = io.BytesIO()
+    with zipfile.ZipFile(archive_bytes, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("sample/src/main.py", "pass\n")
+        archive.writestr("sample/tests/test_main.py", "assert True\n")
+        archive.writestr("sample/README.md", "not submitted")
+
+    response = client.post(
+        "/api/v1/analyses",
+        data={"archive": (io.BytesIO(archive_bytes.getvalue()), "sample.zip")},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 202
+    payload = response.get_json()
+    assert payload["file_count"] == 2
+    analysis_id = payload["analysis_id"]
+    record = gateway.get(analysis_id)
+    assert record["input_type"] == "zip"
+    stored = json.loads((tmp_path / "jobs" / analysis_id / "sources.json").read_text())
+    assert stored["files"] == [
+        {"path": "sample/src/main.py", "content": "pass\n"},
+        {"path": "sample/tests/test_main.py", "content": "assert True\n"},
+    ]
