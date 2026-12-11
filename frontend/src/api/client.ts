@@ -57,4 +57,11 @@ export const api = {
   submitGithub: (github_url: string) => request<{ analysis_id: string; status: AnalysisStatus; file_count: number }>('/api/v1/analyses', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ github_url }),
   }),
+  submitZip: (archive: File) => {
+    const body = new FormData();
+    body.append('archive', archive);
+    return request<{ analysis_id: string; status: AnalysisStatus; file_count: number }>('/api/v1/analyses', {
+      method: 'POST', body,
+    });
+  },
 };

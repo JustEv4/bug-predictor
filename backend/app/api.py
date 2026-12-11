@@ -8,6 +8,7 @@ from flask import Blueprint, current_app, jsonify, request
 
 from app.errors import APIError
 from app.evaluation import EVALUATION
+from app.validation import InputError, parse_zip_archive
 
 api = Blueprint("api", __name__)
 
@@ -120,6 +121,31 @@ def _validate_submission(payload: dict) -> None:
         _validate_github_url(github_url)
 
 
+def _zip_submission() -> dict:
+    """Validate one multipart ZIP upload and return inert Python source text."""
+    if request.form or set(request.files.keys()) != {"archive"}:
+        raise APIError("INVALID_ARCHIVE_UPLOAD", "Fournissez uniquement une archive ZIP dans le champ archive.", 400)
+    uploads = request.files.getlist("archive")
+    if len(uploads) != 1:
+        raise APIError("INVALID_ARCHIVE_UPLOAD", "Fournissez exactement une archive ZIP.", 400)
+    upload = uploads[0]
+    if not upload.filename or not upload.filename.lower().endswith(".zip"):
+        raise APIError("INVALID_ARCHIVE_UPLOAD", "Le fichier téléversé doit porter l’extension .zip.", 400)
+
+    max_archive_bytes = current_app.config["MAX_ARCHIVE_BYTES"]
+    raw = upload.stream.read(max_archive_bytes + 1)
+    if len(raw) > max_archive_bytes:
+        raise APIError("ARCHIVE_TOO_LARGE", "L’archive dépasse la limite de 50 Mo.", 413)
+    try:
+        sources = parse_zip_archive(raw)
+    except InputError as exc:
+        raise APIError(exc.code, str(exc), exc.status) from exc
+    return {
+        "input_type": "zip",
+        "sources": [{"path": source.path, "content": source.content} for source in sources],
+    }
+
+
 @api.get("/health")
 def health():
     return jsonify({"status": "ok", "service": "bugpredictor-api"})
@@ -144,8 +170,11 @@ def evaluation():
 
 @api.post("/api/v1/analyses")
 def submit_analysis():
-    payload = _json_object()
-    _validate_submission(payload)
+    if request.mimetype == "multipart/form-data":
+        payload = _zip_submission()
+    else:
+        payload = _json_object()
+        _validate_submission(payload)
     accepted = _analysis_gateway().submit(payload)
     return jsonify(accepted), 202
 

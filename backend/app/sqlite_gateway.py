@@ -17,7 +17,7 @@ from app.persistence import (
     reconcile_orphaned_job_directories,
     utc_now,
 )
-from app.validation import InputError, decode_python_source, import_github_repository
+from app.validation import InputError, decode_python_source, import_github_repository, parse_python_uploads
 
 
 class SqliteAnalysisGateway:
@@ -37,6 +37,24 @@ class SqliteAnalysisGateway:
             except InputError as exc:
                 raise APIError(exc.code, str(exc), exc.status) from exc
             input_type = "github"
+        elif "sources" in payload:
+            try:
+                uploaded_sources = payload.get("sources")
+                if not isinstance(uploaded_sources, list):
+                    raise TypeError("sources must be a list")
+                files = [
+                    (item.get("path"), item.get("content").encode("utf-8"))
+                    for item in uploaded_sources
+                    if isinstance(item, dict) and isinstance(item.get("content"), str)
+                ]
+                if len(files) != len(uploaded_sources):
+                    raise TypeError("each source must contain path and text content")
+                sources = parse_python_uploads(files)
+            except (AttributeError, TypeError, InputError) as exc:
+                raise APIError(
+                    "INVALID_ANALYSIS_REQUEST", "Le gateway attend des fichiers Python UTF-8 déjà validés.", 400
+                ) from exc
+            input_type = "zip"
         else:
             try:
                 source = decode_python_source(payload.get("filename"), payload.get("source").encode("utf-8"))
